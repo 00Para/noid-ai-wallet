@@ -1,624 +1,726 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NOID AI Wallet</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <!-- TOP COMMAND STRIP -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg class="icon-svg" viewBox="0 0 24 24">
-          <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" />
-          <path d="M9.5 12l1.8 1.8 3.6-3.8" />
-        </svg>
-      </div>
-      <div>
-        <div class="brand-title">NOID AI Wallet</div>
-        <div class="brand-sub">Consensus-Guarded Treasury</div>
-      </div>
+      <div class="wordmark">NO1D<span class="dia" aria-hidden="true"></span>AI WALLET</div>
+      <span class="wordmark-tag">L1 GUARD</span>
     </div>
 
-    <nav id="main-nav" class="nav-pills hidden" aria-label="Primary Views">
-      <button type="button" class="nav-pill active" data-view="overview">Overview</button>
-      <button type="button" class="nav-pill" data-view="contracts">Escrow &amp; Subs</button>
-      <button type="button" class="nav-pill" data-view="alerts">Mobile Alerts</button>
+    <span id="nav-sep" class="topbar-sep hidden" aria-hidden="true"></span>
+
+    <nav id="main-nav" class="nav-tabs hidden" aria-label="Workspace">
+      <button type="button" class="nav-tab active" data-tab="overview">Overview</button>
+      <button type="button" class="nav-tab" data-tab="contracts">Escrow &amp; Subs</button>
+      <button type="button" class="nav-tab" data-tab="alerts">Alerts</button>
     </nav>
 
     <div class="topbar-controls">
-      <select id="vault-select" class="hidden" aria-label="Select Agent Vault"></select>
-      <button id="btn-node-pill" class="pill" title="Parano1d Node Connection">
-        <span id="node-dot" class="dot"></span>
-        <span id="node-label">Checking…</span>
-      </button>
-      <button id="btn-new-shard" class="btn-ghost btn-sm hidden">+ New</button>
-      <button id="btn-refresh" class="btn-ghost btn-sm" title="Refresh">Sync</button>
+      <select id="vault-select" class="compact-select hidden" aria-label="Select Agent Vault"></select>
+      <div class="ticker-pill" id="node-pill">
+        <span class="dot" id="node-dot"></span>
+        <span id="node-label">LOCAL NODE</span>
+      </div>
+      <button type="button" class="btn-ghost btn-sm hidden" id="btn-new-shard">+ Vault</button>
+      <button type="button" class="btn-ghost btn-sm" id="btn-refresh">Sync</button>
     </div>
   </header>
 
   <main class="shell">
-    <!-- Pending Human Approval Alert -->
-    <section id="approval-zone" class="hidden"></section>
+    <!-- HUMAN APPROVAL QUEUE -->
+    <section id="approval-zone" class="approval-zone hidden" aria-live="polite"></section>
 
-    <!-- STATE A: Calm 2-Step Guided Onboarding (Zero Dev Form Wall) -->
-    <section id="view-setup" class="onboarding-wrap hidden">
-      <div class="onboarding-hero">
-        <div class="badge-pq">Post-Quantum · Parano1d L1 Enforced · Zero Custodian</div>
-        <h1>A Safe Wallet for Your AI Agent</h1>
-        <p>
-          Set a daily spending cap and reserve floor enforced directly by the Parano1d blockchain — prompt injections can never drain your treasury.
-        </p>
+    <!-- =================================================================== -->
+    <!-- VIEW 1: T1 SPLIT-PANE VAULT PROVISIONER (ONBOARDING)                -->
+    <!-- =================================================================== -->
+    <section id="view-setup" class="hidden">
+      <div class="provision-bar">
+        <div>
+          <h1>Provision Agent Vault</h1>
+          <div class="provision-sub">Parano1d L1 period_budget_wallet · Post-quantum V4 · Zero custodian</div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn-ghost btn-sm hidden" id="btn-cancel-new">Back to Desk</button>
+          <button type="button" class="btn-ghost btn-sm" id="btn-open-restore">Restore .no1dbackup</button>
+        </div>
       </div>
 
-      <div class="step-indicator">
-        <span id="step-chip-1" class="step-chip active">1. Spending Limit</span>
-        <span id="step-chip-2" class="step-chip">2. Protection &amp; Launch</span>
-      </div>
-
-      <div class="card">
-        <form id="setup-form" class="stack">
-          <!-- Onboarding Step 1 -->
-          <div id="setup-step-1" class="stack">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Choose a Guardrail</h2>
-                <p class="card-subtitle">Start with a preset or customize your agent's daily allowance.</p>
-              </div>
-              <button id="btn-open-restore" type="button" class="btn-ghost btn-sm">Restore Backup</button>
-            </div>
-
-            <div class="preset-grid">
-              <button type="button" class="preset-card" data-preset="starter">
-                <div class="preset-name">Starter Bot</div>
-                <div class="preset-amount tabular">10 NOID</div>
-                <div class="preset-meta">per day · 1 NOID reserve</div>
-              </button>
-              <button type="button" class="preset-card selected" data-preset="builder">
-                <div class="preset-name">Active Agent</div>
-                <div class="preset-amount tabular">50 NOID</div>
-                <div class="preset-meta">per day · 10 NOID reserve</div>
-              </button>
-              <button type="button" class="preset-card" data-preset="custom">
-                <div class="preset-name">Custom</div>
-                <div class="preset-amount">Flexible</div>
-                <div class="preset-meta">Your own cap &amp; cadence</div>
-              </button>
-            </div>
-
-            <div class="form-grid">
-              <div class="field">
-                <label for="f-label">Agent Name</label>
-                <input id="f-label" type="text" value="My AI Agent" maxlength="64" required />
-              </div>
-              <div class="field">
-                <label for="f-budget">Max Spend Per Period (NOID)</label>
-                <input id="f-budget" type="text" value="50" required />
-              </div>
-              <div class="field">
-                <label>Budget Reset Cadence</label>
-                <div class="choice-pills" id="cadence-pills">
-                  <button type="button" class="choice-pill" data-blocks="120">Hourly</button>
-                  <button type="button" class="choice-pill active" data-blocks="2880">Daily</button>
-                  <button type="button" class="choice-pill" data-blocks="20160">Weekly</button>
-                </div>
-              </div>
-              <div class="field">
-                <label for="f-reserve">Protected Reserve Floor (NOID)</label>
-                <input id="f-reserve" type="text" value="10" required />
-              </div>
-            </div>
-
-            <details class="disclosure">
-              <summary>Advanced L1 parameters (blocks &amp; recovery window)</summary>
-              <div class="form-grid">
-                <div class="field">
-                  <label for="f-period">Period Length (Blocks)</label>
-                  <input id="f-period" type="number" min="18" value="2880" required />
-                  <span id="hint-period" class="field-hint">~1 day per budget reset (30s/block)</span>
-                </div>
-                <div class="field">
-                  <label for="f-start">Start Block Height</label>
-                  <input id="f-start" type="number" min="279370" value="300000" required />
-                </div>
-                <div class="field full">
-                  <label for="f-duration-days">Cold Recovery Unlock (Days)</label>
-                  <input id="f-duration-days" type="number" min="1" max="365" value="30" required />
-                  <span id="hint-recover" class="field-hint">Cold sweep unlocks after ~30 days</span>
-                </div>
-              </div>
-            </details>
-
-            <div class="row">
-              <button id="btn-cancel-new" type="button" class="btn-ghost hidden">Cancel</button>
-              <span class="spacer"></span>
-              <button id="btn-next-step" type="button" class="btn-primary btn-lg">Continue to Protection →</button>
-            </div>
+      <div class="provision-grid">
+        <!-- LEFT PANE: CONFIGURATION DESK -->
+        <div class="panel">
+          <div class="step-strip">
+            <div class="step-tab active" id="step-chip-1"><span class="step-num">01</span> Guardrail Parameters</div>
+            <div class="step-tab" id="step-chip-2"><span class="step-num">02</span> Custody &amp; Backup</div>
           </div>
 
-          <!-- Onboarding Step 2 -->
-          <div id="setup-step-2" class="stack hidden">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Lock In Your Safety Net</h2>
-                <p class="card-subtitle">Strict hot/cold separation + automatic encrypted .no1dbackup archive.</p>
+          <form id="create-vault-form" class="panel-pad">
+            <!-- STEP 1 -->
+            <div id="onboard-step-1">
+              <div class="micro mb-2">Guardrail Profile</div>
+              <div class="preset-strip" id="preset-grid">
+                <button type="button" class="preset-btn" data-preset="starter">
+                  <span class="preset-label">Starter</span>
+                  <span class="preset-val">10 <span class="c-noid">NOID</span></span>
+                  <span class="preset-sub">24h cap · 1 floor</span>
+                </button>
+                <button type="button" class="preset-btn selected" data-preset="active">
+                  <span class="preset-label">Standard</span>
+                  <span class="preset-val">50 <span class="c-noid">NOID</span></span>
+                  <span class="preset-sub">24h cap · 10 floor</span>
+                </button>
+                <button type="button" class="preset-btn" data-preset="custom">
+                  <span class="preset-label">Desk / Custom</span>
+                  <span class="preset-val">250 <span class="c-noid">NOID</span></span>
+                  <span class="preset-sub">Custom cap &amp; cadence</span>
+                </button>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label for="f-label"><span>Agent Label</span></label>
+                  <input type="text" id="f-label" value="OpenClaw Treasury" maxlength="64" required>
+                </div>
+                <div class="field">
+                  <label><span>Reset Cadence</span></label>
+                  <div class="seg-control" id="cadence-group">
+                    <button type="button" class="seg-btn" data-blocks="120">1H</button>
+                    <button type="button" class="seg-btn active" data-blocks="2880">24H</button>
+                    <button type="button" class="seg-btn" data-blocks="20160">7D</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label for="f-budget"><span>Max Spend Per Period</span></label>
+                  <div class="unit-box">
+                    <input type="text" id="f-budget" value="50" required>
+                    <span class="unit-tag">NOID</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="f-reserve"><span>Protected Reserve Floor</span></label>
+                  <div class="unit-box">
+                    <input type="text" id="f-reserve" value="10" required>
+                    <span class="unit-tag">NOID</span>
+                  </div>
+                </div>
+              </div>
+
+              <details class="disclosure">
+                <summary><span>L1 BLOCK PARAMETERS &amp; RPC OVERRIDE</span><span>+</span></summary>
+                <div class="disclosure-body">
+                  <div class="grid-2">
+                    <div class="field">
+                      <label for="f-start-height"><span>Start Block Height</span></label>
+                      <input type="number" id="f-start-height" class="mono" value="300000" min="1" required>
+                    </div>
+                    <div class="field">
+                      <label for="f-recover-at"><span>Cold Recovery Height</span></label>
+                      <input type="number" id="f-recover-at" class="mono" value="386400" min="2" required>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="f-rpc"><span>Parano1d RPC (1 loopback or 2 https:// URLs)</span></label>
+                    <input type="text" id="f-rpc" class="mono" value="http://127.0.0.1:18545">
+                  </div>
+                  <div class="micro" id="setup-l1-hint">Period: 2,880 blocks (~24h) · Recovery: +86,400 blocks (~30d)</div>
+                </div>
+              </details>
+
+              <div class="row-between mt-3">
+                <span class="micro">699-byte opening verified locally</span>
+                <button type="button" class="btn-primary btn-lg" id="btn-step-next">Next: Custody &amp; Backup →</button>
               </div>
             </div>
 
-            <div class="field" id="wrap-recovery-pass">
-              <label for="f-recovery-pass">Cold Recovery Passphrase (8+ chars · never stored on disk)</label>
-              <input id="f-recovery-pass" type="password" minlength="8" placeholder="Only you know this — controls full cold sweep" />
-            </div>
-
-            <div class="field">
-              <label for="f-passphrase">Backup Archive Passphrase (8+ chars · different from above)</label>
-              <input id="f-passphrase" type="password" minlength="8" placeholder="Protects your portable .no1dbackup recovery file" required />
-            </div>
-
-            <details class="disclosure">
-              <summary>Using an existing external cold wallet address?</summary>
+            <!-- STEP 2 -->
+            <div id="onboard-step-2" class="hidden">
               <div class="field">
-                <label for="f-recovery-addr">External Cold Recovery Address (Optional)</label>
-                <input id="f-recovery-addr" type="text" placeholder="o1... (skips local cold key generation)" />
+                <label for="f-rec-pass">
+                  <span>Cold Recovery Passphrase</span>
+                  <span class="c-due">NEVER WRITTEN TO DISK</span>
+                </label>
+                <input type="password" id="f-rec-pass" placeholder="8+ chars — controls cold L1 sweep &amp; escrow/sub refunds" required minlength="8">
               </div>
-            </details>
 
-            <div class="safety-note">
-              <span>Automatic Protection: We verify every Parano1d L1 rule and save a verified Argon2id + XChaCha20-Poly1305 .no1dbackup archive before revealing your deposit QR.</span>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="f-bak-pass">
+                    <span>.no1dbackup Passphrase</span>
+                    <span class="c-safe">ARGON2ID</span>
+                  </label>
+                  <input type="password" id="f-bak-pass" placeholder="Must differ from cold recovery" required minlength="8">
+                </div>
+                <div class="field">
+                  <label for="f-bak-pass2"><span>Confirm Backup Passphrase</span></label>
+                  <input type="password" id="f-bak-pass2" placeholder="Repeat backup passphrase" required minlength="8">
+                </div>
+              </div>
+
+              <div class="note-box">
+                Two-key separation: hot agent signing uses an isolated OS session bounded strictly by L1 consensus. Your cold recovery passphrase is never saved on disk and survives Master Panic.
+              </div>
+
+              <div class="row-between mt-3">
+                <button type="button" class="btn-ghost" id="btn-step-back">← Back</button>
+                <button type="submit" class="btn-primary btn-lg" id="btn-create-submit">Deploy Guarded Vault</button>
+              </div>
             </div>
+          </form>
+        </div>
 
-            <div id="setup-error" class="feed-detail"></div>
-
-            <div class="row">
-              <button id="btn-prev-step" type="button" class="btn-ghost">← Back</button>
-              <span class="spacer"></span>
-              <button id="btn-create-vault" type="submit" class="btn-primary btn-lg">Launch Protected Wallet</button>
+        <!-- RIGHT PANE: LIVE L1 CONSENSUS ENVELOPE -->
+        <aside class="panel panel-accent-safe">
+          <div class="panel-head">
+            <h2 class="panel-title">L1 Consensus Envelope</h2>
+            <span class="chip chip-safe">LIVE SPEC</span>
+          </div>
+          <div class="spec-list">
+            <div class="spec-row">
+              <span class="spec-k">Template</span>
+              <span class="spec-v">period_budget_wallet</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">Opening Size</span>
+              <span class="spec-v">699 bytes</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">Authorization</span>
+              <span class="spec-v c-safe">noid_gkr V4 · PQ</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">Max Period Spend</span>
+              <span class="spec-v"><span id="spec-cap">50</span> <span class="c-noid">NOID</span> / <span id="spec-cadence">24h</span></span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">Reserve Floor</span>
+              <span class="spec-v"><span id="spec-reserve">10</span> <span class="c-noid">NOID</span> (L1 locked)</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">Cold Recovery</span>
+              <span class="spec-v" id="spec-recover">Block 386,400 (~30d)</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">42-Block Pruning</span>
+              <span class="spec-v c-safe">Auto .no1dbackup</span>
             </div>
           </div>
-        </form>
+          <div class="note-box">
+            Even if the AI agent and host hot key are completely compromised, Parano1d L1 consensus rejects any spend over the period cap or below the reserve floor.
+          </div>
+        </aside>
       </div>
     </section>
 
-    <!-- STATE B: Consumer Control Center (Overview / Escrow & Subs / Alerts) -->
+    <!-- =================================================================== -->
+    <!-- VIEW 2: T1 INSTITUTIONAL CONTROL DESK (DASHBOARD)                   -->
+    <!-- =================================================================== -->
     <section id="view-dashboard" class="hidden">
       <!-- TAB 1: OVERVIEW -->
       <div id="tab-overview">
-        <div class="hero-card">
-          <div class="hero-top">
-            <div>
-              <div class="balance-eyebrow">
-                <span id="dash-vault-name" class="balance-label">AI Agent Vault</span>
-                <span id="badge-status" class="pill pill-emerald"><span class="dot ok"></span><span>Protected</span></span>
-              </div>
-              <div class="balance-value tabular">
-                <span id="dash-balance">0</span><span class="balance-unit">NOID</span>
-              </div>
-              <div class="balance-subrow">
-                <span id="badge-reserve" class="pill tabular">Reserve: 0 NOID</span>
-                <span id="badge-backup" class="pill">.no1dbackup Verified</span>
-              </div>
+        <!-- 4-CELL HYPERLIQUID TELEMETRY STRIP -->
+        <section class="telemetry-strip" aria-label="Vault Telemetry">
+          <div class="t-cell">
+            <div class="t-head">
+              <span class="micro">Vault Balance</span>
+              <span class="chip chip-safe" id="badge-status">
+                <span class="dot ok"></span>
+                <span>L1 GUARDED</span>
+              </span>
             </div>
-
-            <div class="hero-actions">
-              <button id="btn-deposit" class="btn-primary">
-                <svg class="icon-svg" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
-                <span>Add Funds</span>
-              </button>
-              <button id="btn-freeze" class="btn-danger">
-                <svg class="icon-svg" viewBox="0 0 24 24"><path d="M12 2v20M4.9 4.9l14.2 14.2M2 12h20M19.1 4.9L4.9 19.1" /></svg>
-                <span>Freeze</span>
-              </button>
-              <button id="btn-paranoid" class="btn-amber">
-                <svg class="icon-svg" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
-                <span>Paranoid Lock</span>
-              </button>
-              <button id="btn-recover" class="btn-ghost">
-                <span>Cold Sweep</span>
-              </button>
+            <div class="t-big">
+              <span id="dash-balance">0</span>
+              <span class="unit">NOID</span>
+            </div>
+            <div class="t-foot">
+              <span id="dash-vault-name">Agent Vault</span>
             </div>
           </div>
 
-          <div class="meter-block">
-            <div class="meter-row">
-              <span>Period Allowance Left: <strong id="dash-rem-budget" class="tabular">0 / 0 NOID</strong></span>
-              <span id="dash-reset-info" class="feed-detail tabular">Resets soon</span>
+          <div class="t-cell">
+            <div class="t-head">
+              <span class="micro">Period Allowance</span>
+              <span class="micro" id="dash-reset-info">RESETS ~24H</span>
             </div>
-            <progress id="budget-fill" class="budget-progress" max="100" value="100"></progress>
+            <div class="t-med">
+              <span id="dash-rem-budget">0 / 0</span> <span class="c-noid">NOID</span>
+            </div>
+            <progress class="budget-progress" id="budget-fill" max="100" value="0"></progress>
           </div>
 
-          <div id="finality-box" class="finality-box hidden">
-            <div class="row">
-              <strong id="finality-title">Confirming on Parano1d L1</strong>
-              <span class="spacer"></span>
-              <span id="finality-count" class="tabular feed-detail">0 / 18 blocks</span>
+          <div class="t-cell">
+            <div class="t-head">
+              <span class="micro">Reserve Floor</span>
+              <span class="chip">L1 LOCK</span>
             </div>
-            <progress id="finality-bar" class="finality-progress" max="18" value="0"></progress>
+            <div class="t-med">
+              <span id="badge-reserve">0</span> <span class="c-noid">NOID</span>
+            </div>
+            <div class="t-foot">
+              <span>Untouchable by agent</span>
+            </div>
           </div>
+
+          <div class="t-cell">
+            <div class="t-head">
+              <span class="micro">Safety Net</span>
+              <span class="chip chip-safe">0600</span>
+            </div>
+            <div class="t-med c-safe" id="badge-backup">.no1dbackup #1</div>
+            <div class="t-foot">
+              <span>Cold custody split</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- FLAT COMMAND ACTION STRIP -->
+        <section class="action-strip" aria-label="Vault Actions">
+          <div class="action-group">
+            <button type="button" class="btn-primary" id="btn-deposit">+ Deposit NOID</button>
+            <button type="button" class="btn-danger" id="btn-freeze">Freeze Agent</button>
+            <button type="button" class="btn-amber" id="btn-paranoid">Paranoid Lock</button>
+            <button type="button" class="btn-ghost" id="btn-recover">Cold Sweep</button>
+          </div>
+          <div class="action-group">
+            <button type="button" class="btn-ghost btn-sm" id="btn-backup">Backup / Restore</button>
+          </div>
+        </section>
+
+        <!-- FINALITY TRACKER (ONLY WHEN CONFIRMING) -->
+        <div id="finality-box" class="finality-strip hidden">
+          <div class="row-between">
+            <span class="micro c-due" id="finality-title">CONFIRMING ON PARANO1D L1</span>
+            <span class="mono c-due" id="finality-count">0 / 18 blocks</span>
+          </div>
+          <progress class="finality-bar" id="finality-bar" max="18" value="0"></progress>
         </div>
 
-        <div class="dash-grid">
-          <!-- Left: Clean Activity Timeline -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Activity &amp; Guardrail Log</h2>
-                <p class="card-subtitle">Verified payouts and blocked prompt-injection attempts.</p>
-              </div>
+        <!-- 2-COLUMN TERMINAL WORKSPACE -->
+        <div class="desk-grid">
+          <!-- LEFT: EXECUTION & GUARDRAIL TAPE -->
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Execution &amp; Guardrail Tape</h2>
+              <span class="panel-sub mono">L1 RECEIPTS · BLOCKED ATTEMPTS</span>
             </div>
-            <div id="activity-feed" class="feed-list">
-              <div class="empty-state">No activity yet. Connect your AI agent on the right — it can pay, create escrows, and manage subscriptions autonomously within your limits.</div>
+            <div class="ledger-head">
+              <span>Time</span>
+              <span>Event</span>
+              <span>Amount</span>
+              <span>Target / Detail</span>
             </div>
-          </div>
+            <div id="activity-feed" class="ledger-body"></div>
+          </section>
 
-          <!-- Right: Clean Connect AI + Guardrail Switches (Zero Raw JSON Clutter) -->
-          <div class="stack">
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Connect Your AI Agent</h2>
-                  <p class="card-subtitle">8 autonomous L1 tools · zero keys ever enter the LLM.</p>
+          <!-- RIGHT: MCP CONNECTION + HOST GUARDRAILS -->
+          <div class="stack-col">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">Connect AI Agent (MCP)</h2>
+                <span class="panel-sub mono">8 TOOLS · ZERO KEYS IN LLM</span>
+              </div>
+              <div class="panel-pad">
+                <div class="seg-control" id="mcp-client-tabs">
+                  <button type="button" class="seg-btn active" data-client="claudeDesktop">Claude</button>
+                  <button type="button" class="seg-btn" data-client="cursor">Cursor</button>
+                  <button type="button" class="seg-btn" data-client="antigravity">Antigravity</button>
+                  <button type="button" class="seg-btn" data-client="openclaw">OpenClaw</button>
                 </div>
-              </div>
-              <div class="tabs" id="mcp-tabs">
-                <button type="button" class="tab-btn active" data-client="claudeDesktop">Claude</button>
-                <button type="button" class="tab-btn" data-client="cursor">Cursor</button>
-                <button type="button" class="tab-btn" data-client="antigravity">Antigravity</button>
-                <button type="button" class="tab-btn" data-client="openclaw">OpenClaw</button>
-              </div>
-              <div class="stack">
-                <button id="btn-copy-mcp" class="btn-primary btn-full">Copy 1-Click Agent Config</button>
-                <div class="row">
-                  <button id="btn-copy-doctor" class="btn-ghost btn-sm spacer">Copy Test Command</button>
-                  <button id="btn-copy-headless" class="btn-ghost btn-sm spacer">Copy Headless AI Setup</button>
+                <button type="button" class="btn-outline-mint btn-full mb-2" id="btn-copy-mcp">Copy 1-Click MCP Config</button>
+                <div class="grid-2">
+                  <button type="button" class="btn-ghost btn-sm" id="btn-copy-doctor">Copy Doctor CLI</button>
+                  <button type="button" class="btn-ghost btn-sm" id="btn-copy-headless">Copy Headless Setup</button>
                 </div>
                 <details class="disclosure">
-                  <summary>Inspect JSON snippet &amp; file path</summary>
-                  <div id="mcp-file-hint" class="field-hint"></div>
-                  <pre id="mcp-json-box" class="code-snippet"></pre>
+                  <summary><span>INSPECT MCP JSON &amp; PATH</span><span>+</span></summary>
+                  <div class="disclosure-body">
+                    <div class="micro mb-2" id="mcp-file-hint"></div>
+                    <pre class="code-box" id="mcp-json-box"></pre>
+                  </div>
                 </details>
               </div>
-            </div>
+            </section>
 
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Guardrails &amp; Safety Net</h2>
-                  <p class="card-subtitle">Extra host protection outside the LLM.</p>
-                </div>
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">Host Guardrails (Layer 2)</h2>
+                <span class="panel-sub mono">OUTSIDE LLM</span>
               </div>
-              <form id="policy-form" class="stack">
-                <div class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Prompt-Injection Tripwire</div>
-                    <div class="toggle-sub">Auto-freeze vault on first cap or allowlist violation</div>
+              <div class="panel-pad">
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="p-threshold"><span>Approval Above (NOID)</span></label>
+                    <input type="text" id="p-threshold" class="mono" placeholder="Off">
                   </div>
-                  <input id="p-auto-freeze" class="switch" type="checkbox" checked />
+                  <div class="field">
+                    <label for="p-allowlist"><span>Allowlist (comma-sep)</span></label>
+                    <input type="text" id="p-allowlist" class="mono" placeholder="o1..., o1...">
+                  </div>
                 </div>
 
                 <div class="toggle-row">
                   <div>
                     <div class="toggle-title">Strict Recipient Allowlist</div>
-                    <div class="toggle-sub">Block payments to any unlisted Parano1d address</div>
+                    <div class="toggle-desc">Reject any spend outside allowlisted payees</div>
                   </div>
-                  <input id="p-require-al" class="switch" type="checkbox" />
+                  <label class="switch">
+                    <input type="checkbox" id="p-require-al">
+                    <span class="switch-track"></span>
+                  </label>
                 </div>
 
-                <div class="form-grid">
-                  <div class="field">
-                    <label for="p-threshold">Human Approval Above (NOID)</label>
-                    <input id="p-threshold" type="text" placeholder="Autonomous" />
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Prompt-Injection Auto-Freeze Tripwire</div>
+                    <div class="toggle-desc">Auto-freeze vault on any cap or allowlist violation</div>
                   </div>
-                  <div class="field">
-                    <label for="p-allowlist">Allowed Addresses</label>
-                    <input id="p-allowlist" type="text" placeholder="o1..., o1..." />
-                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="p-auto-freeze" checked>
+                    <span class="switch-track"></span>
+                  </label>
                 </div>
 
-                <div class="row">
-                  <button type="submit" class="btn-ghost btn-sm">Save Guardrails</button>
-                  <button id="btn-print-sheet" type="button" class="btn-ghost btn-sm">Recovery Sheet</button>
-                  <button id="btn-export-backup" type="button" class="btn-ghost btn-sm">Export Backup</button>
+                <button type="button" class="btn-ghost btn-full mt-2" id="btn-save-policy">Save Host Policy</button>
+
+                <div id="bunkers-section" class="mt-3 hidden">
+                  <div class="micro mb-2">Active Paranoid Bunkers (L1 Timelock)</div>
+                  <div id="bunkers-list"></div>
                 </div>
-              </form>
-            </div>
+              </div>
+            </section>
           </div>
         </div>
       </div>
 
-      <!-- TAB 2: ESCROW & CONSENSUS SUBSCRIPTIONS (v0.2) -->
-      <div id="tab-contracts" class="two-col hidden">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">AI Agent Escrows</h2>
-              <p class="card-subtitle">Pay only on delivery (`refundable_payment`). Auto-refundable at expiry.</p>
-            </div>
-          </div>
-          <form id="escrow-form" class="stack">
-            <div class="field">
-              <label for="e-payee">Vendor / Payee Address</label>
-              <input id="e-payee" type="text" placeholder="o1..." required />
-            </div>
-            <div class="form-grid">
-              <div class="field">
-                <label for="e-expiry">Refund Timeout</label>
-                <select id="e-expiry">
-                  <option value="120">~1 hour (120 blocks)</option>
-                  <option value="2880" selected>~24 hours (2,880 blocks)</option>
-                  <option value="20160">~7 days (20,160 blocks)</option>
-                </select>
+      <!-- TAB 2: ESCROW & SUBSCRIPTIONS -->
+      <div id="tab-contracts" class="hidden">
+        <div class="desk-grid-equal">
+          <div class="stack-col">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">New L1 Escrow (refundable_payment)</h2>
+                <span class="chip chip-safe">COLD REFUND</span>
               </div>
-              <div class="field">
-                <label for="e-memo">Task Reference</label>
-                <input id="e-memo" type="text" placeholder="GPU batch / API job" maxlength="64" />
+              <div class="panel-pad">
+                <div class="field">
+                  <label for="esc-payee"><span>Vendor / Counterparty Address</span></label>
+                  <input type="text" id="esc-payee" class="mono" placeholder="o1... or noid1...">
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="esc-blocks"><span>Expiry Window (Blocks)</span></label>
+                    <input type="number" id="esc-blocks" class="mono" value="120" min="20" max="259200">
+                  </div>
+                  <div class="field">
+                    <label for="esc-memo"><span>Reference / Job ID</span></label>
+                    <input type="text" id="esc-memo" placeholder="GPU batch #42">
+                  </div>
+                </div>
+                <button type="button" class="btn-primary btn-full" id="btn-create-escrow">Deploy L1 Escrow Contract</button>
               </div>
-            </div>
-            <button type="submit" class="btn-primary btn-sm">Create L1 Escrow Contract</button>
-          </form>
-          <div id="escrow-list" class="stack"></div>
-        </div>
+            </section>
 
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Consensus Subscriptions</h2>
-              <p class="card-subtitle">Fixed recurring rate (`recurring_payment`). Providers can never overcharge.</p>
-            </div>
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">New Consensus Subscription (recurring_payment)</h2>
+                <span class="chip chip-safe">FIXED RATE</span>
+              </div>
+              <div class="panel-pad">
+                <div class="field">
+                  <label for="sub-provider"><span>Provider Address</span></label>
+                  <input type="text" id="sub-provider" class="mono" placeholder="o1... or noid1...">
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="sub-rate"><span>Exact Rate / Cycle (NOID)</span></label>
+                    <input type="text" id="sub-rate" class="mono" value="5">
+                  </div>
+                  <div class="field">
+                    <label for="sub-cycles"><span>Max Cycles</span></label>
+                    <input type="number" id="sub-cycles" class="mono" value="4" min="1" max="52">
+                  </div>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="sub-period"><span>Cycle Cadence</span></label>
+                    <select id="sub-period" class="mono">
+                      <option value="2880">Daily (2,880 blk)</option>
+                      <option value="20160">Weekly (20,160 blk)</option>
+                      <option value="86400">Monthly (86,400 blk)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="sub-label"><span>Subscription Label</span></label>
+                    <input type="text" id="sub-label" value="Inference API">
+                  </div>
+                </div>
+                <button type="button" class="btn-primary btn-full" id="btn-create-sub">Deploy L1 Subscription</button>
+              </div>
+            </section>
           </div>
-          <form id="sub-form" class="stack">
-            <div class="field">
-              <label for="s-provider">Service Provider Address</label>
-              <input id="s-provider" type="text" placeholder="o1..." required />
-            </div>
-            <div class="form-grid">
-              <div class="field">
-                <label for="s-payment">Fixed Amount / Period (NOID)</label>
-                <input id="s-payment" type="text" value="5" required />
+
+          <div class="stack-col">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">Active Escrows</h2>
+                <span class="panel-sub mono">AUTO-BUNDLED IN .NO1DBACKUP</span>
               </div>
-              <div class="field">
-                <label for="s-period">Billing Cadence</label>
-                <select id="s-period">
-                  <option value="2880">Daily (~24 hr)</option>
-                  <option value="20160" selected>Weekly (~7 days)</option>
-                  <option value="86400">Monthly (~30 days)</option>
-                </select>
+              <div id="escrows-list"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">Active Subscriptions</h2>
+                <span class="panel-sub mono">AUTO PAYER SUCCESSOR RESYNC</span>
               </div>
-              <div class="field">
-                <label for="s-periods">Cycles to Prefund</label>
-                <input id="s-periods" type="number" min="1" max="52" value="4" required />
-              </div>
-              <div class="field">
-                <label for="s-label">Service Name</label>
-                <input id="s-label" type="text" value="Inference API" maxlength="64" />
-              </div>
-            </div>
-            <button type="submit" class="btn-primary btn-sm">Create L1 Subscription</button>
-          </form>
-          <div id="sub-list" class="stack"></div>
+              <div id="subs-list"></div>
+            </section>
+          </div>
         </div>
       </div>
 
-      <!-- TAB 3: MOBILE / TELEGRAM ALERTS + 1-TAP FREEZE (v0.2) -->
-      <div id="tab-alerts" class="onboarding-wrap hidden">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Mobile &amp; Telegram Instant Alerts</h2>
-              <p class="card-subtitle">Get notified on every spend, approval request, or prompt-injection alarm — with 1-tap /freeze from your phone.</p>
+      <!-- TAB 3: MOBILE ALERTS -->
+      <div id="tab-alerts" class="hidden">
+        <div class="desk-grid-equal">
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Telegram &amp; Webhook Transport</h2>
+              <span class="chip chip-safe">TLS 1.2+ · DNS PINNED</span>
             </div>
-          </div>
-          <form id="alerts-form" class="stack">
-            <div class="toggle-row">
-              <div>
-                <div class="toggle-title">Enable Mobile Alerts &amp; 1-Tap Freeze</div>
-                <div class="toggle-sub">Stored encrypted/0600 on host · never accessible to AI agents</div>
+            <div class="panel-pad">
+              <div class="toggle-row">
+                <div>
+                  <div class="toggle-title">Enable Mobile Alerts &amp; Remote Freeze</div>
+                  <div class="toggle-desc">Outbound alerts + 1-tap /freeze, /panic &amp; /approve</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="a-enabled">
+                  <span class="switch-track"></span>
+                </label>
               </div>
-              <input id="a-enabled" class="switch" type="checkbox" />
-            </div>
 
-            <div class="form-grid">
+              <div class="field mt-2">
+                <label for="a-token">
+                  <span>Telegram Bot Token</span>
+                  <span id="a-token-hint">Stored 0600 · Never echoed</span>
+                </label>
+                <input type="password" id="a-token" class="mono" placeholder="123456789:ABC... (from @BotFather)">
+              </div>
+
               <div class="field">
-                <label for="a-token">Telegram Bot Token (from @BotFather)</label>
-                <input id="a-token" type="password" placeholder="123456789:ABC..." />
-                <span id="a-token-hint" class="field-hint">Never echoed back after saving</span>
+                <label for="a-chatid">
+                  <span>Owner Private Chat ID</span>
+                  <span class="c-due">GROUPS BLOCKED</span>
+                </label>
+                <input type="text" id="a-chatid" class="mono" placeholder="Positive numeric user ID (e.g. 987654321)">
               </div>
+
               <div class="field">
-                <label for="a-chatid">Your Numeric Telegram Chat ID</label>
-                <input id="a-chatid" type="text" placeholder="e.g. 987654321" />
-                <span class="field-hint">Only this chat ID can tap Freeze or Approve</span>
+                <label for="a-webhook"><span>Optional HTTPS Webhook</span></label>
+                <input type="text" id="a-webhook" class="mono" placeholder="https://hooks.slack.com/... or Discord">
               </div>
-              <div class="field full">
-                <label for="a-webhook">Optional HTTPS Webhook URL (Slack / Discord / Custom)</label>
-                <input id="a-webhook" type="text" placeholder="https://hooks.example.com/..." />
+
+              <div class="toggle-row">
+                <div>
+                  <div class="toggle-title">Alert on Blocked Attempts &amp; Tripwire</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="a-blocked" checked>
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div>
+                  <div class="toggle-title">Alert on Every Agent Payout</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="a-spends" checked>
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+
+              <div class="row mt-3">
+                <button type="button" class="btn-primary" id="btn-save-alerts">Save Alert Config</button>
+                <button type="button" class="btn-ghost" id="btn-test-alert">Send Test Alert</button>
               </div>
             </div>
+          </section>
 
-            <div class="toggle-row">
-              <div>
-                <div class="toggle-title">Alert on blocked prompt injections &amp; Tripwire freezes</div>
-                <div class="toggle-sub">Recommended — instant phone warning with 1-tap lockdown</div>
+          <section class="panel panel-accent-due">
+            <div class="panel-head">
+              <h2 class="panel-title">Authenticated Remote Commands</h2>
+              <span class="chip chip-due">OWNER ONLY</span>
+            </div>
+            <div class="spec-list">
+              <div class="spec-row">
+                <span class="spec-k">/freeze</span>
+                <span class="spec-v">Freeze all agent shards immediately</span>
               </div>
-              <input id="a-blocked" class="switch" type="checkbox" checked />
-            </div>
-
-            <div class="toggle-row">
-              <div>
-                <div class="toggle-title">Alert on successful agent payments &amp; approvals</div>
-                <div class="toggle-sub">Includes inline Approve / Reject buttons for large spends</div>
+              <div class="spec-row">
+                <span class="spec-k">/panic</span>
+                <span class="spec-v c-alarm">Master Panic — freeze + wipe hot sessions</span>
               </div>
-              <input id="a-spends" class="switch" type="checkbox" checked />
+              <div class="spec-row">
+                <span class="spec-k">/status</span>
+                <span class="spec-v">Live balance, cap left &amp; freeze state</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-k">/approve &lt;id&gt;</span>
+                <span class="spec-v c-safe">Authorize pending spend ticket</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-k">/reject &lt;id&gt;</span>
+                <span class="spec-v">Deny pending spend ticket</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-k">/unfreeze</span>
+                <span class="spec-v dim">Disabled remotely — local host only</span>
+              </div>
             </div>
-
-            <div class="safety-note">
-              <span>Zero-Trust Mobile Rule: Telegram can trigger /freeze, /panic, /status, or /approve — unfreezing after a Tripwire or Panic ALWAYS requires this desktop host.</span>
+            <div class="note-box">
+              Every inbound update verifies private-chat ID, sender UID, non-bot origin, and 120s freshness. Unfreezing after a Tripwire or Master Panic can never be triggered over Telegram.
             </div>
-
-            <div class="row">
-              <button type="submit" class="btn-primary">Save Alert Settings</button>
-              <button id="btn-test-alert" type="button" class="btn-ghost">Send Test Alert</button>
-            </div>
-          </form>
+          </section>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- Deposit QR Modal -->
-  <div id="modal-deposit" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Add Funds to Agent Vault</h2>
-          <p class="card-subtitle">Send NOID to this consensus-enforced address.</p>
-        </div>
-        <button id="close-deposit" class="btn-ghost btn-sm">Close</button>
+  <!-- MODAL: DEPOSIT -->
+  <div class="modal-backdrop hidden" id="modal-deposit">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Deposit NOID to Guarded Vault</h3>
+        <button type="button" class="btn-ghost btn-sm" data-close="modal-deposit">Close</button>
       </div>
-      <div class="deposit-row">
-        <div id="deposit-qr" class="qr-wrap"></div>
-        <div class="spacer">
-          <div class="field-hint">Active Vault Address (.no1dbackup verified)</div>
-          <div id="deposit-address-text" class="addr-box"></div>
-          <div class="row">
-            <button id="btn-copy-deposit" class="btn-primary btn-sm">Copy Address</button>
-            <button id="btn-deposit-sheet" class="btn-ghost btn-sm">Print Recovery Sheet</button>
+      <div class="modal-body">
+        <div class="deposit-row">
+          <div id="deposit-qr" class="qr-wrap"></div>
+          <div class="stack-col">
+            <div class="micro">Vault Deposit Address (L1 Enforced)</div>
+            <div class="addr-box" id="deposit-addr"></div>
+            <div class="row">
+              <button type="button" class="btn-primary btn-sm" id="btn-copy-deposit">Copy Address</button>
+              <button type="button" class="btn-ghost btn-sm" id="btn-print-sheet">Cold Recovery Sheet</button>
+            </div>
           </div>
+        </div>
+        <div class="note-box mt-3">
+          Send NOID from Parano1d Wallet or No1d Swap. Your vault's 699-byte L1 opening is already sealed and verified inside .no1dbackup.
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Kill-Switch / Cold Recovery Dry-Run Modal -->
-  <div id="modal-recover" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Cold Recovery Sweep</h2>
-          <p class="card-subtitle">Preview exact on-chain sweep payout before authorizing.</p>
-        </div>
-        <button id="close-recover" class="btn-ghost btn-sm">Close</button>
+  <!-- MODAL: PARANOID MODE -->
+  <div class="modal-backdrop hidden" id="modal-paranoid">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Paranoid Mode</h3>
+        <button type="button" class="btn-ghost btn-sm" data-close="modal-paranoid">Close</button>
       </div>
-      <div id="recover-preview-body" class="stack"></div>
-      <div id="recover-exec-wrap" class="stack hidden">
-        <div class="field">
-          <label for="recover-pass">Cold Recovery Passphrase</label>
-          <input id="recover-pass" type="password" placeholder="Enter your cold passphrase" />
-        </div>
-        <button id="btn-confirm-recover" class="btn-danger-solid">Sweep 100% to Cold Storage</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Paranoid Mode & Time-Locked Bunker Modal -->
-  <div id="modal-paranoid" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Paranoid Mode &amp; Time-Locked Bunker</h2>
-          <p class="card-subtitle">Instant 0s Master Panic + Parano1d L1 consensus time-locks.</p>
-        </div>
-        <button id="close-paranoid" class="btn-ghost btn-sm">Close</button>
-      </div>
-      <div class="stack">
-        <div class="feed-item blocked">
-          <div>
-            <span class="feed-badge blocked">INSTANT 0s LOCKDOWN</span>
-            <div><strong>Master Panic Button</strong></div>
-            <div class="feed-detail">Freezes every AI agent shard and wipes active hot signing sessions from disk. Cold keys &amp; .no1dbackup stay safe.</div>
-          </div>
-          <button id="btn-master-panic" type="button" class="btn-danger-solid btn-sm">Panic Now</button>
+      <div class="modal-body">
+        <div class="modal-section danger-zone">
+          <div class="micro c-alarm mb-2">0-Second Master Panic Lockdown</div>
+          <p class="muted mb-2">Immediately freezes every agent shard and zero-wipes all active hot signing sessions. Vault state, .no1dbackup, and cold recovery custody stay untouched.</p>
+          <button type="button" class="btn-danger-solid btn-full" id="btn-master-panic">Trigger Master Panic Now</button>
         </div>
 
-        <form id="bunker-form" class="stack">
-          <div class="field">
-            <label for="b-label">Paranoid Bunker Name (L1 timelocked_vault)</label>
-            <input id="b-label" type="text" value="Paranoid Time-Lock" maxlength="64" required />
-          </div>
-          <div class="choice-pills" id="bunker-presets">
-            <button type="button" class="choice-pill" data-blocks="720">6 hr</button>
-            <button type="button" class="choice-pill" data-blocks="2880">24 hr</button>
-            <button type="button" class="choice-pill active" data-blocks="20160">7 days</button>
-            <button type="button" class="choice-pill" data-blocks="86400">30 days</button>
-            <button type="button" class="choice-pill" data-blocks="259200">90 days</button>
-          </div>
-          <div class="form-grid">
+        <div class="modal-section">
+          <div class="micro c-due mb-2">Paranoid Bunker (L1 timelocked_vault — Zero Early Exit)</div>
+          <p class="muted mb-2">Locks funds inside a native Parano1d L1 timelock. Nobody — not even you — can spend before the unlock block.</p>
+          <div class="grid-2">
             <div class="field">
-              <label for="b-lock-blocks">Lock Duration (Blocks)</label>
-              <input id="b-lock-blocks" type="number" min="18" value="20160" required />
-              <span id="b-lock-hint" class="field-hint">~7 days (30s/block)</span>
+              <label for="b-label"><span>Bunker Label</span></label>
+              <input type="text" id="b-label" value="7-Day Panic Lock">
             </div>
             <div class="field">
-              <label for="b-backup-pass">Backup Passphrase (8+ chars)</label>
-              <input id="b-backup-pass" type="password" minlength="8" placeholder="Protects bunker .no1dbackup" required />
+              <label for="b-duration"><span>Lock Duration</span></label>
+              <select id="b-duration" class="mono">
+                <option value="2880">24 Hours (2,880 blk)</option>
+                <option value="20160" selected>7 Days (20,160 blk)</option>
+                <option value="86400">30 Days (86,400 blk)</option>
+                <option value="259200">90 Days (259,200 blk)</option>
+              </select>
             </div>
           </div>
           <div class="field">
-            <label for="b-owner">Cold Owner Address (Unlock Destination)</label>
-            <input id="b-owner" type="text" placeholder="o1... cold address" required />
+            <label for="b-owner"><span>Cold Owner Address</span></label>
+            <input type="text" id="b-owner" class="mono" placeholder="Auto-filled from cold recovery key">
           </div>
-          <div class="feed-detail">
-            <strong>Consensus Warning:</strong> Zero early unlock — not even by you — until the unlock block is reached.
+          <div class="field">
+            <label for="b-bak-pass"><span>Bunker .no1dbackup Passphrase</span></label>
+            <input type="password" id="b-bak-pass" placeholder="8+ chars (protects 699-byte opening)">
           </div>
-          <button id="btn-create-bunker" type="submit" class="btn-primary">Create Time-Locked Bunker</button>
-        </form>
-
-        <div id="bunker-list" class="stack"></div>
+          <button type="button" class="btn-amber btn-full" id="btn-create-bunker">Deploy Timelocked Bunker</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Node Connection Modal -->
-  <div id="modal-node" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Parano1d Node Connection</h2>
-          <p class="card-subtitle">Local loopback node OR 2 independent public HTTPS nodes.</p>
-        </div>
-        <button id="close-node" class="btn-ghost btn-sm">Close</button>
+  <!-- MODAL: COLD RECOVERY SWEEP -->
+  <div class="modal-backdrop hidden" id="modal-recover">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Cold Recovery Sweep (RECOVERY_CLOSE)</h3>
+        <button type="button" class="btn-ghost btn-sm" data-close="modal-recover">Close</button>
       </div>
-      <form id="node-form" class="stack">
-        <div class="field">
-          <label for="n-rpc1">Primary Parano1d RPC URL</label>
-          <input id="n-rpc1" type="text" placeholder="http://127.0.0.1:18545" required />
+      <div class="modal-body">
+        <div id="recover-preview" class="note-box">Checking Parano1d L1 recovery window…</div>
+        <div class="field mt-2">
+          <label for="r-pass"><span>Cold Recovery Passphrase (In-Memory Only)</span></label>
+          <input type="password" id="r-pass" placeholder="Your offline cold recovery passphrase">
         </div>
-        <div class="field">
-          <label for="n-rpc2">Second Public HTTPS RPC (Required for Remote Mode)</label>
-          <input id="n-rpc2" type="text" placeholder="Optional for local node; required for remote https://" />
-        </div>
-        <button type="submit" class="btn-primary">Save &amp; Reconnect</button>
-      </form>
+        <button type="button" class="btn-danger-solid btn-full" id="btn-exec-recover">Sweep 100% to Cold Storage</button>
+      </div>
     </div>
   </div>
 
-  <!-- Passphrase Prompt Modal -->
-  <div id="modal-pass" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="card-header">
-        <div>
-          <h2 id="pass-modal-title" class="card-title">Enter Backup Passphrase</h2>
-          <p id="pass-modal-sub" class="card-subtitle"></p>
-        </div>
-        <button id="close-pass" class="btn-ghost btn-sm">Cancel</button>
+  <!-- MODAL: BACKUP & RESTORE -->
+  <div class="modal-backdrop hidden" id="modal-backup">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>.no1dbackup Safety Net</h3>
+        <button type="button" class="btn-ghost btn-sm" data-close="modal-backup">Close</button>
       </div>
-      <form id="pass-form" class="stack">
-        <div id="pass-vault-id-wrap" class="field hidden">
-          <label for="pass-vault-id">Target Vault Name / ID</label>
-          <input id="pass-vault-id" type="text" value="restored-agent" />
+      <div class="modal-body">
+        <div class="modal-section">
+          <div class="micro c-safe mb-2">Export Encrypted Archive (Vault + Escrows + Subs)</div>
+          <div class="field">
+            <label for="exp-pass"><span>Backup Passphrase</span></label>
+            <input type="password" id="exp-pass" placeholder="8+ chars (Argon2id + XChaCha20-Poly1305)">
+          </div>
+          <button type="button" class="btn-primary btn-full" id="btn-export-backup">Export .no1dbackup</button>
         </div>
-        <div class="field">
-          <label for="pass-input">Passphrase</label>
-          <input id="pass-input" type="password" minlength="8" required />
+        <div class="modal-section">
+          <div class="micro mb-2">Restore from Existing .no1dbackup</div>
+          <div class="field">
+            <label for="res-id"><span>Restored Vault ID</span></label>
+            <input type="text" id="res-id" class="mono" value="restored-agent">
+          </div>
+          <div class="field">
+            <label for="res-pass"><span>Backup Passphrase</span></label>
+            <input type="password" id="res-pass" placeholder="Passphrase used when archive was sealed">
+          </div>
+          <button type="button" class="btn-ghost btn-full" id="btn-restore-backup">Choose File &amp; Restore</button>
         </div>
-        <button type="submit" class="btn-primary">Continue</button>
-      </form>
+      </div>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div class="toast hidden" id="toast" role="status"></div>
 
-  <script src="qr.js"></script>
-  <script src="app.js"></script>
+  <script src="./qr.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>

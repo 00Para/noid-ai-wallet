@@ -33,6 +33,9 @@ const STATIC_ALLOWLIST = Object.freeze({
   "/recovery-sheet.html": { file: "recovery-sheet.html", mime: "text/html; charset=utf-8" },
   "/recovery-sheet.css": { file: "recovery-sheet.css", mime: "text/css; charset=utf-8" },
   "/recovery-sheet.js": { file: "recovery-sheet.js", mime: "application/javascript; charset=utf-8" },
+  "/fonts/InterVariable.woff2": { file: "fonts/InterVariable.woff2", mime: "font/woff2" },
+  "/fonts/SpaceGrotesk-wght.woff2": { file: "fonts/SpaceGrotesk-wght.woff2", mime: "font/woff2" },
+  "/fonts/JetBrainsMono-wght.woff2": { file: "fonts/JetBrainsMono-wght.woff2", mime: "font/woff2" },
 });
 
 const CSP = [
@@ -117,12 +120,12 @@ function registerStaticProtocol(ses) {
 
 function createMainWindow(guard, { show = true } = {}) {
   const win = new BrowserWindow({
-    width: 1180,
+    width: 1220,
     height: 800,
-    minWidth: 940,
+    minWidth: 960,
     minHeight: 680,
     show,
-    backgroundColor: "#090b10",
+    backgroundColor: "#050908",
     paintWhenInitiallyHidden: true,
     title: "NOID AI Wallet",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
