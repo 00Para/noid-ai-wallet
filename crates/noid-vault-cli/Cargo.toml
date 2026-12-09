@@ -1,0 +1,41 @@
+[package]
+name = "noid-vault-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "NOID AI Wallet CLI, crash-safe vault store, .no1dbackup archive, dual-RPC reader, and host policy engine"
+
+[lib]
+name = "noid_vault_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "noid-vault-cli"
+path = "src/main.rs"
+
+[dependencies]
+noid-vault-core = { path = "../noid-vault-core" }
+noid_core = { path = "../../vendor/parano1d/noid_core" }
+noid_poseidon2b = { path = "../../vendor/parano1d/noid_poseidon2b" }
+noid_tx = { path = "../../vendor/parano1d/noid_tx" }
+noid_gkr = { path = "../../vendor/parano1d/noid_gkr" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+getrandom = "0.2"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+# Test-only switch for fast KDF in unit/integration tests. Never enabled in normal builds.
+dev = []
+
+[dev-dependencies]
+tempfile = "3"
+noid-vault-cli = { path = ".", features = ["dev"] }

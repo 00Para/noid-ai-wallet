@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <title>NOID AI Wallet</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">N1</div>
+      <div>
+        <div class="brand-title">NOID AI Wallet</div>
+        <div class="brand-sub">Post-Quantum L1 Guardrail for AI Agents</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <select id="vault-select" class="hidden" aria-label="Select Agent Vault"></select>
+      <button id="btn-new-shard" class="btn-ghost btn-sm hidden">+ New Vault</button>
+      <button id="btn-node-pill" class="pill" title="Configure Parano1d Node">
+        <span id="node-dot" class="dot"></span>
+        <span id="node-label">Checking node...</span>
+      </button>
+      <button id="btn-refresh" class="btn-ghost btn-sm">Refresh</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Pending Human Approval Alert (appears whenever an AI agent exceeds approval threshold) -->
+    <section id="approval-zone" class="hidden"></section>
+
+    <!-- STATE A: Guided 60-Second Setup (Zero Devish Jargon) -->
+    <section id="view-setup" class="onboarding-wrap hidden">
+      <div class="onboarding-hero">
+        <div class="badge-pq">Parano1d L1 Consensus Enforced · Zero Custodian</div>
+        <h1>Give Your AI Agent a Safe Wallet</h1>
+        <p>
+          Even if your AI agent is prompt-injected or compromised, Parano1d L1 consensus rejects any spend above your cap or below your reserve floor.
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">1. Choose a Spending Guardrail</h2>
+            <p class="card-subtitle">Pick a preset or customize your exact limits.</p>
+          </div>
+          <button id="btn-open-restore" class="btn-ghost btn-sm">Restore .no1dbackup</button>
+        </div>
+
+        <div class="preset-grid">
+          <button type="button" class="preset-card" data-preset="starter">
+            <div class="preset-name">Starter Agent</div>
+            <div class="preset-meta">10 NOID / day · 1 NOID reserve · 30 days</div>
+          </button>
+          <button type="button" class="preset-card selected" data-preset="builder">
+            <div class="preset-name">Active Builder</div>
+            <div class="preset-meta">50 NOID / day · 10 NOID reserve · 30 days</div>
+          </button>
+          <button type="button" class="preset-card" data-preset="custom">
+            <div class="preset-name">Custom Guardrail</div>
+            <div class="preset-meta">Set your own cap, period &amp; expiry</div>
+          </button>
+        </div>
+
+        <form id="setup-form" class="form-grid">
+          <div class="field">
+            <label for="f-label">Agent Name</label>
+            <input id="f-label" type="text" value="Primary AI Agent" maxlength="64" required />
+          </div>
+          <div class="field">
+            <label for="f-budget">Max Spend Per Period (NOID)</label>
+            <input id="f-budget" type="text" value="50" required />
+            <span class="field-hint">Hard L1 consensus cap per period</span>
+          </div>
+          <div class="field">
+            <label for="f-period">Period Length (Blocks)</label>
+            <input id="f-period" type="number" min="18" value="2880" required />
+            <span id="hint-period" class="field-hint">~24 hr per reset (30s/block)</span>
+          </div>
+          <div class="field">
+            <label for="f-reserve">Mandatory Reserve Floor (NOID)</label>
+            <input id="f-reserve" type="text" value="10" required />
+            <span class="field-hint">Always kept locked until cold recovery</span>
+          </div>
+          <div class="field">
+            <label for="f-start">Start Block Height</label>
+            <input id="f-start" type="number" min="279370" value="300000" required />
+            <span class="field-hint">Current Parano1d mainnet tip</span>
+          </div>
+          <div class="field">
+            <label for="f-duration-days">Cold Recovery Unlock (Days)</label>
+            <input id="f-duration-days" type="number" min="1" max="365" value="30" required />
+            <span id="hint-recover" class="field-hint">Unlocks cold sweep after ~30 days</span>
+          </div>
+          <div class="field full">
+            <label for="f-recovery-addr">Cold Recovery Address (Optional)</label>
+            <input id="f-recovery-addr" type="text" placeholder="Leave blank to generate a dedicated Cold Recovery Wallet + Printable QR Sheet" />
+          </div>
+          <div class="field" id="wrap-recovery-pass">
+            <label for="f-recovery-pass">Cold Recovery Passphrase (8+ chars, NEVER saved to disk)</label>
+            <input id="f-recovery-pass" type="password" minlength="8" placeholder="Protects your cold recovery key offline" />
+            <span class="field-hint">Required when generating a local cold key; must differ from backup passphrase</span>
+          </div>
+          <div class="field">
+            <label for="f-passphrase">Backup Archive Passphrase (8+ chars)</label>
+            <input id="f-passphrase" type="password" minlength="8" placeholder="Protects your portable .no1dbackup archive" required />
+            <span class="field-hint">Hot agent key uses an isolated random key capped by L1 consensus</span>
+          </div>
+
+          <div class="field full">
+            <div class="safety-note">
+              <span>Automatic Safety Net: Before showing your deposit address, NOID AI Wallet verifies all L1 fee/schedule invariants and saves an Argon2id + XChaCha20-Poly1305 encrypted .no1dbackup archive (preventing Parano1d's 42-block pruning hazard).</span>
+            </div>
+            <div class="row">
+              <button id="btn-create-vault" type="submit" class="btn-primary">Create Protected Agent Vault</button>
+              <button id="btn-cancel-new" type="button" class="btn-ghost hidden">Back to Dashboard</button>
+              <span id="setup-error" class="feed-detail"></span>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- STATE B: Clean 1-Screen Control Center -->
+    <section id="view-dashboard" class="hidden">
+      <!-- Hero Guardrail Card -->
+      <div class="hero-card">
+        <div class="hero-top">
+          <div>
+            <div id="dash-vault-name" class="balance-label">AI Agent Vault</div>
+            <div class="balance-value tabular">
+              <span id="dash-balance">0</span><span class="balance-unit">NOID</span>
+            </div>
+            <div class="balance-badges">
+              <span id="badge-status" class="pill"><span class="dot ok"></span><span>Guardrail Active</span></span>
+              <span id="badge-reserve" class="pill tabular">Reserve Floor: 0 NOID</span>
+              <span id="badge-backup" class="pill">Encrypted .no1dbackup Ready</span>
+            </div>
+          </div>
+
+          <div class="hero-actions">
+            <button id="btn-deposit" class="btn-primary">Fund / Deposit QR</button>
+            <button id="btn-freeze" class="btn-danger">Freeze Agent Now</button>
+            <button id="btn-paranoid" class="btn-amber">Paranoid Mode</button>
+            <button id="btn-recover" class="btn-ghost">Cold Recovery</button>
+          </div>
+        </div>
+
+        <div class="meter-block">
+          <div class="meter-row">
+            <span>Remaining Period Budget: <strong id="dash-rem-budget" class="tabular">0 / 0 NOID</strong></span>
+            <span id="dash-reset-info" class="feed-detail tabular">Resets at block #0</span>
+          </div>
+          <progress id="budget-fill" class="budget-progress" max="100" value="100"></progress>
+        </div>
+
+        <div id="finality-box" class="finality-box hidden">
+          <div class="row">
+            <strong id="finality-title">Payment Confirming on Parano1d L1</strong>
+            <span class="spacer"></span>
+            <span id="finality-count" class="tabular feed-detail">0 / 18 blocks</span>
+          </div>
+          <progress id="finality-bar" class="finality-progress" max="18" value="0"></progress>
+        </div>
+      </div>
+
+      <!-- 2-Column Lower Control Grid -->
+      <div class="dash-grid">
+        <!-- Left: Activity & Blocked Prompt-Injection Feed -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Live Spend &amp; Guardrail Feed</h2>
+              <p class="card-subtitle">Verified on-chain receipts and blocked agent attempts.</p>
+            </div>
+          </div>
+          <div id="activity-feed" class="feed-list">
+            <div class="empty-state">No spends or blocked attempts yet. Connect your AI agent on the right.</div>
+          </div>
+        </div>
+
+        <!-- Right: 1-Click MCP Agent Setup + Host Policy + Safety Net -->
+        <div class="stack">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Connect Your AI Agent (1-Click MCP)</h2>
+                <p class="card-subtitle">Zero keys ever enter the LLM. Paste once into your agent.</p>
+              </div>
+            </div>
+            <div class="tabs" id="mcp-tabs">
+              <button type="button" class="tab-btn active" data-client="claudeDesktop">Claude</button>
+              <button type="button" class="tab-btn" data-client="cursor">Cursor</button>
+              <button type="button" class="tab-btn" data-client="antigravity">Antigravity</button>
+              <button type="button" class="tab-btn" data-client="openclaw">OpenClaw</button>
+            </div>
+            <div id="mcp-file-hint" class="field-hint"></div>
+            <pre id="mcp-json-box" class="code-snippet"></pre>
+            <div class="row">
+              <button id="btn-copy-mcp" class="btn-primary btn-sm">Copy MCP Config</button>
+              <button id="btn-copy-doctor" class="btn-ghost btn-sm">Copy Test Command</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Host Policy &amp; Safety Net</h2>
+                <p class="card-subtitle">Extra layer outside the LLM + encrypted backup.</p>
+              </div>
+            </div>
+
+            <form id="policy-form" class="stack">
+              <div class="field">
+                <label for="p-threshold">Human Pop-Up Approval Above (NOID)</label>
+                <input id="p-threshold" type="text" placeholder="Leave blank for autonomous within L1 cap" />
+              </div>
+              <div class="field">
+                <label for="p-allowlist">Recipient Allowlist (optional, comma-separated addresses)</label>
+                <input id="p-allowlist" type="text" placeholder="o1..., o1..." />
+              </div>
+              <div class="row">
+                <input id="p-require-al" type="checkbox" />
+                <label for="p-require-al">Only allow payments to addresses in allowlist</label>
+              </div>
+              <div class="row">
+                <input id="p-auto-freeze" type="checkbox" checked />
+                <label for="p-auto-freeze">Prompt-Injection Tripwire: Auto-freeze vault on first violation</label>
+              </div>
+              <div class="row">
+                <button type="submit" class="btn-ghost btn-sm">Save Host Policy</button>
+                <button id="btn-print-sheet" type="button" class="btn-ghost btn-sm">Print Cold Recovery Sheet</button>
+                <button id="btn-export-backup" type="button" class="btn-ghost btn-sm">Export .no1dbackup</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Deposit QR Modal -->
+  <div id="modal-deposit" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Fund Agent Vault</h2>
+          <p class="card-subtitle">Send NOID to this consensus-enforced vault address.</p>
+        </div>
+        <button id="close-deposit" class="btn-ghost btn-sm">Close</button>
+      </div>
+      <div class="deposit-row">
+        <div id="deposit-qr" class="qr-wrap"></div>
+        <div class="spacer">
+          <div class="field-hint">Vault Deposit Address (699-byte opening verified &amp; backed up)</div>
+          <div id="deposit-address-text" class="addr-box"></div>
+          <div class="row">
+            <button id="btn-copy-deposit" class="btn-primary btn-sm">Copy Address</button>
+            <button id="btn-deposit-sheet" class="btn-ghost btn-sm">Print Recovery Sheet</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Kill-Switch / Cold Recovery Dry-Run Modal -->
+  <div id="modal-recover" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Kill-Switch &amp; Cold Recovery</h2>
+          <p class="card-subtitle">Preview exact on-chain sweep payout before executing.</p>
+        </div>
+        <button id="close-recover" class="btn-ghost btn-sm">Close</button>
+      </div>
+      <div id="recover-preview-body" class="stack"></div>
+      <div id="recover-exec-wrap" class="stack hidden">
+        <div class="field">
+          <label for="recover-pass">Vault Passphrase to Authorize Cold Sweep</label>
+          <input id="recover-pass" type="password" placeholder="Enter passphrase" />
+        </div>
+        <button id="btn-confirm-recover" class="btn-danger-solid">Sweep 100% to Cold Storage</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Paranoid Mode & Time-Locked Bunker Modal -->
+  <div id="modal-paranoid" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Paranoid Mode &amp; Time-Locked Bunker</h2>
+          <p class="card-subtitle">Instant 0s Master Panic + Parano1d L1 consensus time-locks.</p>
+        </div>
+        <button id="close-paranoid" class="btn-ghost btn-sm">Close</button>
+      </div>
+      <div class="stack">
+        <div class="feed-item blocked">
+          <div>
+            <span class="feed-badge blocked">INSTANT 0s LOCKDOWN</span>
+            <div><strong>Master Panic Button</strong></div>
+            <div class="feed-detail">Immediately freezes every AI agent shard and wipes hot signing sessions from disk. Cold recovery keys &amp; .no1dbackup remain untouched.</div>
+          </div>
+          <button id="btn-master-panic" type="button" class="btn-danger-solid btn-sm">Trigger Panic</button>
+        </div>
+
+        <form id="bunker-form" class="stack">
+          <div class="field">
+            <label for="b-label">Paranoid Bunker Name (L1 timelocked_vault)</label>
+            <input id="b-label" type="text" value="Paranoid Time-Lock" maxlength="64" required />
+          </div>
+          <div class="row" id="bunker-presets">
+            <button type="button" class="btn-ghost btn-sm" data-blocks="720">6 hr</button>
+            <button type="button" class="btn-ghost btn-sm" data-blocks="2880">24 hr</button>
+            <button type="button" class="btn-ghost btn-sm" data-blocks="20160">7 days</button>
+            <button type="button" class="btn-ghost btn-sm" data-blocks="86400">30 days</button>
+            <button type="button" class="btn-ghost btn-sm" data-blocks="259200">90 days</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="b-lock-blocks">Lock Duration (Blocks)</label>
+              <input id="b-lock-blocks" type="number" min="18" value="20160" required />
+              <span id="b-lock-hint" class="field-hint">~7 days (30s/block)</span>
+            </div>
+            <div class="field">
+              <label for="b-backup-pass">Backup Passphrase (8+ chars)</label>
+              <input id="b-backup-pass" type="password" minlength="8" placeholder="Protects bunker .no1dbackup" required />
+            </div>
+          </div>
+          <div class="field">
+            <label for="b-owner">Cold Owner Address (Unlock Destination)</label>
+            <input id="b-owner" type="text" placeholder="o1... cold address" required />
+          </div>
+          <div class="feed-detail">
+            <strong>Consensus Warning:</strong> Zero early unlock — not even by you — until the unlock block is reached.
+          </div>
+          <button id="btn-create-bunker" type="submit" class="btn-primary">Create Time-Locked Bunker + Deposit QR</button>
+        </form>
+
+        <div id="bunker-list" class="stack"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Node Connection Modal -->
+  <div id="modal-node" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Parano1d Node Connection</h2>
+          <p class="card-subtitle">Local loopback node OR 2 independent public HTTPS nodes.</p>
+        </div>
+        <button id="close-node" class="btn-ghost btn-sm">Close</button>
+      </div>
+      <form id="node-form" class="stack">
+        <div class="field">
+          <label for="n-rpc1">Primary Parano1d RPC URL</label>
+          <input id="n-rpc1" type="text" placeholder="http://127.0.0.1:18545" required />
+        </div>
+        <div class="field">
+          <label for="n-rpc2">Second Public HTTPS RPC (Required for Remote Mode)</label>
+          <input id="n-rpc2" type="text" placeholder="Optional for local node; required for remote https://" />
+        </div>
+        <button type="submit" class="btn-primary">Save &amp; Reconnect</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Passphrase Prompt Modal (for Export / Restore Backup) -->
+  <div id="modal-pass" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 id="pass-modal-title" class="card-title">Enter Passphrase</h2>
+          <p id="pass-modal-sub" class="card-subtitle"></p>
+        </div>
+        <button id="close-pass" class="btn-ghost btn-sm">Cancel</button>
+      </div>
+      <form id="pass-form" class="stack">
+        <div id="pass-vault-id-wrap" class="field hidden">
+          <label for="pass-vault-id">Target Vault ID</label>
+          <input id="pass-vault-id" type="text" value="restored-agent" />
+        </div>
+        <div class="field">
+          <label for="pass-input">Passphrase</label>
+          <input id="pass-input" type="password" minlength="8" required />
+        </div>
+        <button type="submit" class="btn-primary">Continue</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="qr.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

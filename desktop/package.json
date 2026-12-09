@@ -1,0 +1,17 @@
+{
+  "name": "noid-ai-wallet",
+  "productName": "NOID AI Wallet",
+  "version": "0.1.0",
+  "description": "Post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian.",
+  "private": true,
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "electron": "45.2.3",
+    "electron-builder": "26.18.0"
+  }
+}

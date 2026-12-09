@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <title>NOID AI Wallet — Cold Recovery Sheet</title>
+  <link rel="stylesheet" href="recovery-sheet.css" />
+</head>
+<body>
+  <main class="sheet">
+    <header class="sheet-header">
+      <div>
+        <h1>NOID AI Wallet — Cold Recovery Sheet</h1>
+        <p class="subtitle">Parano1d L1 Post-Quantum Agent Vault · Store Offline in a Safe Place</p>
+      </div>
+      <button id="btn-print" class="print-btn no-print">Print 1-Page Sheet</button>
+    </header>
+
+    <section class="grid">
+      <div class="box">
+        <h2>Vault Deposit Address</h2>
+        <div id="qr-deposit" class="qr-box"></div>
+        <div id="txt-deposit" class="mono-box"></div>
+      </div>
+      <div class="box">
+        <h2>Vault Parameters &amp; Safety Info</h2>
+        <dl class="meta-list">
+          <dt>Vault Name / ID</dt>
+          <dd id="txt-name">—</dd>
+          <dt>Period Spending Cap</dt>
+          <dd id="txt-budget">—</dd>
+          <dt>Mandatory Reserve Floor</dt>
+          <dd id="txt-reserve">—</dd>
+          <dt>Cold Recovery Unlock Block</dt>
+          <dd id="txt-recover-at">—</dd>
+        </dl>
+        <p class="note">
+          <strong>Important:</strong> Keep your encrypted <code>.no1dbackup</code> archive and your vault passphrase safe alongside this sheet. Parano1d L1 enforces your spending cap and cold recovery unlock block directly at consensus.
+        </p>
+      </div>
+    </section>
+  </main>
+  <script src="qr.js"></script>
+  <script src="recovery-sheet.js"></script>
+</body>
+</html>

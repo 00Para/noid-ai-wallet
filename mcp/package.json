@@ -1,0 +1,13 @@
+{
+  "name": "noid-ai-wallet-mcp",
+  "version": "0.1.0",
+  "description": "Zero-dependency drop-in MCP server and host policy daemon for NOID AI Wallet (Parano1d L1 period_budget_wallet)",
+  "private": true,
+  "license": "MIT",
+  "bin": {
+    "noid-ai-wallet-mcp": "./server.js"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

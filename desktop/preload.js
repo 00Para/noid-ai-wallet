@@ -1,0 +1,25 @@
+"use strict";
+/**
+ * Strict Electron preload bridge — exposes ONLY narrow, typed IPC methods to the renderer.
+ * Renderer has contextIsolation=true, sandbox=true, nodeIntegration=false.
+ */
+
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("noidWallet", Object.freeze({
+  getState: (vaultId) => ipcRenderer.invoke("wallet:get-state", vaultId || null),
+  createVault: (req) => ipcRenderer.invoke("wallet:create-vault", req),
+  setFreeze: (vaultId, freeze) => ipcRenderer.invoke("wallet:set-freeze", { vaultId, freeze: Boolean(freeze) }),
+  updatePolicy: (vaultId, policy) => ipcRenderer.invoke("wallet:update-policy", { vaultId, policy }),
+  previewRecovery: (vaultId) => ipcRenderer.invoke("wallet:preview-recovery", vaultId),
+  executeRecovery: (vaultId, passphrase) => ipcRenderer.invoke("wallet:execute-recovery", { vaultId, passphrase }),
+  saveSettings: (settings) => ipcRenderer.invoke("wallet:save-settings", settings),
+  decideApproval: (ticketId, approve) => ipcRenderer.invoke("wallet:decide-approval", { ticketId, approve: Boolean(approve) }),
+  exportBackupDialog: (vaultId, passphrase) => ipcRenderer.invoke("wallet:export-backup", { vaultId, passphrase }),
+  restoreBackupDialog: (vaultId, passphrase) => ipcRenderer.invoke("wallet:restore-backup", { vaultId, passphrase }),
+  copyText: (text) => ipcRenderer.invoke("wallet:copy-text", String(text || "")),
+  openRecoverySheet: (vaultId) => ipcRenderer.invoke("wallet:open-recovery-sheet", String(vaultId || "")),
+  triggerMasterPanic: () => ipcRenderer.invoke("wallet:master-panic"),
+  createParanoidBunker: (req) => ipcRenderer.invoke("wallet:create-bunker", req),
+  previewBunkerUnlock: (bunkerId) => ipcRenderer.invoke("wallet:preview-bunker-unlock", String(bunkerId || "")),
+}));

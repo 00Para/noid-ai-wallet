@@ -1,0 +1,15 @@
+/target
+**/*.rs.bk
+.DS_Store
+node_modules/
+desktop/dist/
+desktop/stage/
+desktop/stage-bin/
+*.no1dbackup
+*.vault.json
+*.vault.json.lock
+*.bunker.json
+*.bunker.json.lock
+*.successors.jsonl
+!Cargo.lock
+.env

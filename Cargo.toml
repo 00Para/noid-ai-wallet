@@ -1,0 +1,22 @@
+[workspace]
+members = [
+    "crates/noid-vault-core",
+    "crates/noid-vault-cli",
+]
+exclude = [
+    "vendor/parano1d",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.test]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

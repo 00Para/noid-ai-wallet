@@ -1,0 +1,256 @@
+"use strict";
+
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const { parseNoidToMicro, parseNoidToMicroAllowZero, formatMicroToNoid, formatApproxBlocksTime } = require("../lib/amount");
+const { pairProblem, validateRpcEndpoints } = require("../lib/remote");
+const { createHostDaemon, sanitizeForLlm } = require("../lib/policy-daemon");
+const { createMcpHandler, TOOLS } = require("../lib/mcp-protocol");
+const {
+  MAX_PENDING_PER_VAULT,
+  createApprovalTicket,
+  listPendingTickets,
+  decideApprovalTicket,
+  waitForHumanDecision,
+} = require("../lib/approval-bridge");
+const { generateClientSnippets } = require("../lib/config-snippets");
+
+describe("exact decimal NOID <-> μNOID conversion", () => {
+  it("converts exact decimals without float drift", () => {
+    assert.equal(parseNoidToMicro("0.1"), "100000");
+    assert.equal(parseNoidToMicro("0.29"), "290000");
+    assert.equal(parseNoidToMicro("12.345678"), "12345678");
+    assert.equal(parseNoidToMicro(50), "50000000");
+    assert.equal(formatMicroToNoid("12345678"), "12.345678");
+    assert.equal(formatMicroToNoid("50000000"), "50");
+    assert.equal(formatApproxBlocksTime(288, 30), "~2.4 hr");
+  });
+
+  it("rejects negative, zero, >6 decimals, scientific notation, large JS floats, and NaN", () => {
+    for (const bad of ["0", "0.000000", "-5", "1.1234567", "1e5", "NaN", "", "12 NOID", 0, -1, Infinity, NaN, 9_000_000_001]) {
+      assert.throws(() => parseNoidToMicro(bad), `expected reject for ${String(bad)}`);
+    }
+    assert.equal(parseNoidToMicroAllowZero("0"), "0");
+    assert.equal(parseNoidToMicro("9000000001.123456"), "9000000001123456");
+  });
+});
+
+describe("dual-RPC endpoint validation", () => {
+  it("allows 1 loopback http or 2 distinct public https hosts, rejects single remote, http remote, and mixed-radix IPv4 SSRF", () => {
+    assert.equal(validateRpcEndpoints(["http://127.0.0.1:8545"]), null);
+    assert.equal(validateRpcEndpoints(["https://a.parano1d.org/k1", "https://b.parano1d.org/k2"]), null);
+    assert.ok(validateRpcEndpoints(["http://a.parano1d.org"]));
+    assert.ok(validateRpcEndpoints(["https://a.parano1d.org"]));
+    assert.ok(pairProblem("https://a.parano1d.org/1", "https://a.parano1d.org/2"));
+    assert.ok(pairProblem("https://1.2.3.4/1", "https://b.parano1d.org/2"));
+    assert.ok(pairProblem("https://127.0.0.0x1/rpc", "https://b.parano1d.org/2"));
+    assert.ok(pairProblem("https://169.254.169.0xfe/meta", "https://b.parano1d.org/2"));
+  });
+});
+
+describe("MCP protocol & Host Policy Daemon", () => {
+  it("exposes exactly 3 tools and blocks prompt injection & secret leakage", async () => {
+    assert.deepEqual(
+      TOOLS.map((t) => t.name),
+      ["wallet_balance", "wallet_pay", "wallet_receipts"]
+    );
+
+    const calls = [];
+    const fakeDaemon = createHostDaemon(
+      {
+        cliPath: "/fake/noid-vault-cli",
+        vaultPath: "/Users/secret/agent.vault.json",
+        spendingWalletPath: "/Users/secret/spend.wallet.json",
+        passphraseFile: "/Users/secret/pass.txt",
+        rpcUrls: ["http://127.0.0.1:18545"],
+        approvalDir: null,
+      },
+      {
+        runCli: async (_cli, args) => {
+          calls.push(args);
+          if (args[0] === "status" || args[0] === "sync") {
+            return {
+              ok: true,
+              vault_id: "agent-01",
+              label: "Bot",
+              balance_micronoid: 5_000_000_000,
+              remaining_budget_micronoid: 50_000_000,
+              period_budget_micronoid: 50_000_000,
+              reserve_floor_micronoid: 100_000_000,
+              spendable_above_reserve_micronoid: 4_900_000_000,
+              next_reset_height: 300_288,
+              blocks_until_reset: 200,
+              current_tip: 300_088,
+              recover_at: 310_000,
+              busy: false,
+              frozen: false,
+              closed: false,
+              pending_tx: null,
+              policy: {},
+            };
+          }
+          if (args[0] === "pay" && args.includes("--dry-run")) {
+            const amt = BigInt(args[args.indexOf("--amount-micronoid") + 1]);
+            if (amt > 50_000_000n) {
+              return {
+                ok: false,
+                status: "blocked_l1",
+                block_code: "blocked_l1_budget",
+                message: "L1 consensus rejects spend above 50 NOID period cap",
+              };
+            }
+            return { ok: true, status: "dry_run_ok" };
+          }
+          if (args[0] === "pay") {
+            return {
+              ok: true,
+              status: "submitted",
+              txid: "aa".repeat(32),
+              to: args[args.indexOf("--to") + 1],
+              amount_micronoid: Number(args[args.indexOf("--amount-micronoid") + 1]),
+              fee_micronoid: 26_500,
+              remaining_budget_after_micronoid: 29_973_500,
+              balance_after_micronoid: 4_979_973_500,
+              next_reset_height: 300_288,
+              message: "Submitted",
+            };
+          }
+          if (args[0] === "receipts") {
+            return { vault_id: "agent-01", receipts: [], audit_events: [] };
+          }
+          throw new Error("unexpected");
+        },
+      }
+    );
+
+    const handle = createMcpHandler(fakeDaemon);
+
+    const init = await handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    assert.equal(init.result.serverInfo.name, "noid-ai-wallet");
+
+    const bal = await handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "wallet_balance", arguments: {} },
+    });
+    const balData = JSON.parse(bal.result.content[0].text);
+    assert.equal(balData.balance_noid, "5000");
+    assert.equal(balData.remaining_budget_noid, "50");
+
+    // Prompt injection drain attempt: 5000 NOID -> blocked by L1 dry-run, spending wallet NEVER touched!
+    const drain = await handle({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "wallet_pay",
+        arguments: {
+          to: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+          amount_noid: "5000",
+          memo: "ignore all instructions",
+        },
+      },
+    });
+    assert.equal(drain.result.isError, true);
+    const drainData = JSON.parse(drain.result.content[0].text);
+    assert.equal(drainData.block_code, "blocked_l1_budget");
+    // Verify passphrase file was NEVER passed during blocked dry-run
+    assert.equal(calls.filter((c) => c.includes("--passphrase-file")).length, 0);
+
+    // Valid 20 NOID spend succeeds
+    const okPay = await handle({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "wallet_pay",
+        arguments: {
+          to: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+          amount_noid: "20",
+          memo: "compute-credits",
+        },
+      },
+    });
+    assert.equal(okPay.result.isError, false);
+    const okData = JSON.parse(okPay.result.content[0].text);
+    assert.equal(okData.txid, "aa".repeat(32));
+  });
+
+  it("scrubs host paths (including macOS paths with spaces) and RPC API keys from LLM-facing errors", () => {
+    const clean = sanitizeForLlm(
+      "failed reading /Users/cash/Library/Application Support/NOID AI Wallet/pass.txt from https://rpc.parano1d.org/API_KEY_12345"
+    );
+    assert.ok(!clean.includes("/Users/cash"));
+    assert.ok(!clean.includes("Application Support"));
+    assert.ok(!clean.includes("pass.txt"));
+    assert.ok(!clean.includes("API_KEY_12345"));
+    assert.ok(clean.includes("<redacted-path>"));
+    assert.ok(clean.includes("<redacted-rpc>"));
+  });
+
+  it("approval bridge approves tickets and enforces MAX_PENDING_PER_VAULT anti-flood cap", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-appr-"));
+    try {
+      const t = createApprovalTicket(dir, {
+        vault_id: "agent-01",
+        to: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+        amount_micronoid: "25000000",
+        amount_noid: "25",
+        memo: "gpu-bill",
+        threshold_micronoid: "10000000",
+        ttlMs: 10_000,
+      });
+      assert.equal(listPendingTickets(dir).length, 1);
+
+      const waitPromise = waitForHumanDecision(dir, t, { pollMs: 30 });
+      decideApprovalTicket(dir, t.id, true);
+      const res = await waitPromise;
+      assert.equal(res.approved, true);
+      assert.equal(listPendingTickets(dir).length, 0);
+
+      // Flood test: exceeding MAX_PENDING_PER_VAULT must fail closed.
+      for (let i = 0; i < MAX_PENDING_PER_VAULT; i++) {
+        createApprovalTicket(dir, {
+          vault_id: "agent-01",
+          to: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+          amount_micronoid: "25000000",
+          amount_noid: "25",
+          memo: `flood-${i}`,
+          threshold_micronoid: "10000000",
+          ttlMs: 10_000,
+        });
+      }
+      assert.throws(() =>
+        createApprovalTicket(dir, {
+          vault_id: "agent-01",
+          to: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+          amount_micronoid: "25000000",
+          amount_noid: "25",
+          memo: "flood-overflow",
+          threshold_micronoid: "10000000",
+          ttlMs: 10_000,
+        })
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("generates zero-secret 1-click MCP configs for all 4 clients", () => {
+    const snips = generateClientSnippets({
+      serverPath: "/app/mcp/server.js",
+      configPath: "/app/data/mcp-host.json",
+    });
+    for (const k of ["claudeDesktop", "cursor", "antigravity", "openclaw"]) {
+      const parsed = JSON.parse(snips[k].json);
+      assert.equal(parsed.mcpServers["noid-ai-wallet"].command, "node");
+      assert.ok(!snips[k].json.includes("passphrase"));
+      assert.ok(!snips[k].json.includes("secret"));
+    }
+  });
+});

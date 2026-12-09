@@ -1,0 +1,120 @@
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  background: #ffffff;
+  color: #111827;
+  margin: 0;
+  padding: 28px;
+}
+
+.sheet {
+  max-width: 740px;
+  margin: 0 auto;
+  border: 2px solid #111827;
+  border-radius: 14px;
+  padding: 28px;
+}
+
+.sheet-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid #d1d5db;
+  padding-bottom: 16px;
+  margin-bottom: 22px;
+}
+
+h1 {
+  font-size: 20px;
+  margin: 0 0 4px;
+}
+
+.subtitle {
+  font-size: 12px;
+  color: #4b5563;
+  margin: 0;
+}
+
+.print-btn {
+  background: #111827;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 24px;
+}
+
+.box h2 {
+  font-size: 14px;
+  margin: 0 0 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #374151;
+}
+
+.qr-box {
+  width: 210px;
+  height: 210px;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+
+.qr-box svg {
+  width: 100%;
+  height: 100%;
+}
+
+.mono-box {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.meta-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+  margin: 0 0 16px;
+}
+
+.meta-list dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: #6b7280;
+}
+
+.meta-list dd {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.note {
+  font-size: 12px;
+  line-height: 1.5;
+  background: #f3f4f6;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+@media print {
+  body {
+    padding: 0;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

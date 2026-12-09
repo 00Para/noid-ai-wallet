@@ -1,0 +1,526 @@
+//! Encrypted `.no1dbackup` archive (`Argon2id` + `XChaCha20-Poly1305`) for silent mandatory safety.
+//!
+//! Solves Parano1d's 42-block pruning hazard automatically:
+//! - Bundles the vault state (`vault.json` containing both 699-byte initial & current openings
+//!   and verifiable receipts), append-only successor log (`vault.successors.jsonl`), host policy
+//!   (`policy.json`), and audit log (`audit.jsonl`).
+//! - Canonical outer envelope carries a `sha256` integrity digest over canonical sealed JSON and
+//!   domain-separated AAD (`"backup-v1:<vault_id>"`).
+//! - Strictly allowlists filenames (zero path traversal) and validates every 699-byte `ObjectOpening`
+//!   during both `pack_backup` and `verify_backup` / `restore_backup`.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::fs_hardening::{
+    read_regular_file_bounded, system_now_unix, write_atomic_0600,
+};
+use crate::policy::HostPolicy;
+use crate::secret::{
+    open_bytes, seal_bytes, sha256_hex, KdfParams, Passphrase, SealedBlob,
+};
+use crate::store::{
+    audit_log_path, decode_vault_opening, opening_bytes, policy_path_for, successor_log_path,
+    validate_vault_id, verify_successor_log_intact, AgentVaultState, SuccessorLogEntry,
+    SUCCESSOR_LOG_SCHEMA,
+};
+
+pub const BACKUP_OUTER_VERSION: u32 = 1;
+pub const BACKUP_INNER_VERSION: u32 = 1;
+pub const BACKUP_INNER_KIND: &str = "no1d-agent-vault-backup";
+pub const MAX_BACKUP_OUTER_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BACKUP_PLAIN_BYTES: usize = 2 * 1024 * 1024;
+
+const ALLOWED_BACKUP_NAMES: [&str; 4] = [
+    "vault.json",
+    "vault.successors.jsonl",
+    "policy.json",
+    "audit.jsonl",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupFileEntry {
+    pub name: String,
+    pub sha256: String,
+    pub hex_data: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupPlaintext {
+    pub v: u32,
+    pub kind: String,
+    pub made_by: String,
+    pub made_at_unix: u64,
+    pub seq: u64,
+    pub vault_id: String,
+    pub initial_root_address: String,
+    pub current_root_address: String,
+    pub current_opening_sha256: String,
+    pub files: Vec<BackupFileEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupOuter {
+    pub no1d_ai_wallet_backup: u32,
+    pub vault_id: String,
+    pub seq: u64,
+    pub made_at_unix: u64,
+    pub sha256: String,
+    pub sealed: SealedBlob,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupSummary {
+    pub ok: bool,
+    pub backup_path: String,
+    pub vault_id: String,
+    pub seq: u64,
+    pub made_at_unix: u64,
+    pub initial_root_address: String,
+    pub current_root_address: String,
+    pub current_opening_sha256: String,
+    pub bundled_files: Vec<String>,
+    pub outer_sha256: String,
+}
+
+fn canonical_sealed_json(blob: &SealedBlob) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(blob).map_err(|e| format!("canonical sealed json: {e}"))
+}
+
+fn backup_label(vault_id: &str) -> String {
+    format!("backup-v1:{vault_id}")
+}
+
+/// Pack and atomically write an encrypted `.no1dbackup` archive for a vault shard.
+/// Verifies vault state & successor log integrity before writing (fail-closed).
+pub fn pack_backup(
+    vault_path: &Path,
+    backup_out: &Path,
+    passphrase: &Passphrase,
+    kdf_params: KdfParams,
+) -> Result<BackupSummary, String> {
+    let state = AgentVaultState::load(vault_path)?;
+    let _succ_entries = verify_successor_log_intact(vault_path)?;
+
+    let mut files = Vec::new();
+    let vault_raw = read_regular_file_bounded(vault_path, MAX_BACKUP_PLAIN_BYTES, true)?;
+    files.push(BackupFileEntry {
+        name: "vault.json".to_string(),
+        sha256: sha256_hex(&vault_raw),
+        hex_data: hex::encode(&vault_raw),
+    });
+
+    let succ_path = successor_log_path(vault_path);
+    if succ_path.exists() {
+        let raw = read_regular_file_bounded(&succ_path, MAX_BACKUP_PLAIN_BYTES, true)?;
+        files.push(BackupFileEntry {
+            name: "vault.successors.jsonl".to_string(),
+            sha256: sha256_hex(&raw),
+            hex_data: hex::encode(&raw),
+        });
+    }
+
+    let pol_path = policy_path_for(vault_path);
+    if pol_path.exists() {
+        let _ = HostPolicy::load(&pol_path)?;
+        let raw = read_regular_file_bounded(&pol_path, MAX_BACKUP_PLAIN_BYTES, true)?;
+        files.push(BackupFileEntry {
+            name: "policy.json".to_string(),
+            sha256: sha256_hex(&raw),
+            hex_data: hex::encode(&raw),
+        });
+    }
+
+    let aud_path = audit_log_path(vault_path);
+    if aud_path.exists() {
+        let raw = read_regular_file_bounded(&aud_path, MAX_BACKUP_PLAIN_BYTES, true)?;
+        files.push(BackupFileEntry {
+            name: "audit.jsonl".to_string(),
+            sha256: sha256_hex(&raw),
+            hex_data: hex::encode(&raw),
+        });
+    }
+
+    let current_op = state.current_opening()?;
+    let current_opening_sha256 = sha256_hex(&opening_bytes(&current_op)?);
+    let now = system_now_unix();
+    let seq = state.backup_seq.saturating_add(1);
+
+    let plain = BackupPlaintext {
+        v: BACKUP_INNER_VERSION,
+        kind: BACKUP_INNER_KIND.to_string(),
+        made_by: format!("noid-vault-cli/{}", env!("CARGO_PKG_VERSION")),
+        made_at_unix: now,
+        seq,
+        vault_id: state.vault_id.clone(),
+        initial_root_address: state.initial_root_address.clone(),
+        current_root_address: state.current_root_address.clone(),
+        current_opening_sha256: current_opening_sha256.clone(),
+        files: files.clone(),
+    };
+    let plain_bytes = serde_json::to_vec(&plain).map_err(|e| format!("serialize backup: {e}"))?;
+    if plain_bytes.len() > MAX_BACKUP_PLAIN_BYTES {
+        return Err(format!(
+            "backup plaintext {} exceeds {} byte cap",
+            plain_bytes.len(),
+            MAX_BACKUP_PLAIN_BYTES
+        ));
+    }
+
+    let label = backup_label(&state.vault_id);
+    let sealed = seal_bytes(&label, &plain_bytes, passphrase, kdf_params)?;
+    let sealed_canon = canonical_sealed_json(&sealed)?;
+    let outer_sha256 = sha256_hex(&sealed_canon);
+
+    let outer = BackupOuter {
+        no1d_ai_wallet_backup: BACKUP_OUTER_VERSION,
+        vault_id: state.vault_id.clone(),
+        seq,
+        made_at_unix: now,
+        sha256: outer_sha256.clone(),
+        sealed,
+    };
+    let outer_bytes =
+        serde_json::to_vec_pretty(&outer).map_err(|e| format!("serialize outer backup: {e}"))?;
+    if outer_bytes.len() > MAX_BACKUP_OUTER_BYTES {
+        return Err("outer .no1dbackup exceeds 4 MiB limit".to_string());
+    }
+
+    write_atomic_0600(backup_out, &outer_bytes, false)?;
+
+    // Self-verify roundtrip immediately so we fail closed if disk write was corrupt.
+    let _verified = open_and_validate_backup(backup_out, passphrase)?;
+
+    Ok(BackupSummary {
+        ok: true,
+        backup_path: backup_out.display().to_string(),
+        vault_id: state.vault_id,
+        seq,
+        made_at_unix: now,
+        initial_root_address: state.initial_root_address,
+        current_root_address: state.current_root_address,
+        current_opening_sha256,
+        bundled_files: files.into_iter().map(|f| f.name).collect(),
+        outer_sha256,
+    })
+}
+
+/// Open, decrypt, and cryptographically verify a `.no1dbackup` archive (including every bundled
+/// 699-byte `ObjectOpening` and file SHA-256).
+pub fn open_and_validate_backup(
+    backup_path: &Path,
+    passphrase: &Passphrase,
+) -> Result<(BackupOuter, BackupPlaintext), String> {
+    // Backups may be copied from USB/cloud where permissions aren't 0600, so allow readable regular files.
+    let outer_bytes = read_regular_file_bounded(backup_path, MAX_BACKUP_OUTER_BYTES, false)?;
+    let outer: BackupOuter = serde_json::from_slice(&outer_bytes)
+        .map_err(|e| format!("parse .no1dbackup {}: {e}", backup_path.display()))?;
+    if outer.no1d_ai_wallet_backup != BACKUP_OUTER_VERSION {
+        return Err(format!(
+            "unsupported .no1dbackup version {}",
+            outer.no1d_ai_wallet_backup
+        ));
+    }
+    validate_vault_id(&outer.vault_id)?;
+    let expected_sha = sha256_hex(&canonical_sealed_json(&outer.sealed)?);
+    if expected_sha != outer.sha256 {
+        return Err("backup outer sha256 integrity check failed".to_string());
+    }
+
+    let label = backup_label(&outer.vault_id);
+    let plain_bytes = open_bytes(&outer.sealed, &label, passphrase)?;
+    if plain_bytes.len() > MAX_BACKUP_PLAIN_BYTES {
+        return Err("decrypted backup exceeds size limit".to_string());
+    }
+    let plain: BackupPlaintext = serde_json::from_slice(&plain_bytes)
+        .map_err(|e| format!("parse backup inner payload: {e}"))?;
+    if plain.v != BACKUP_INNER_VERSION || plain.kind != BACKUP_INNER_KIND {
+        return Err("unsupported backup inner payload version/kind".to_string());
+    }
+    if plain.vault_id != outer.vault_id
+        || plain.seq != outer.seq
+        || plain.made_at_unix != outer.made_at_unix
+    {
+        return Err("backup outer/inner vault_id, seq, or timestamp mismatch".to_string());
+    }
+
+    let mut seen = HashSet::new();
+    let mut vault_state_opt: Option<AgentVaultState> = None;
+    let mut parsed_successors: Vec<SuccessorLogEntry> = Vec::new();
+
+    for entry in &plain.files {
+        if !ALLOWED_BACKUP_NAMES.contains(&entry.name.as_str()) {
+            return Err(format!("disallowed filename in backup: {:?}", entry.name));
+        }
+        if !seen.insert(entry.name.clone()) {
+            return Err(format!("duplicate filename in backup: {}", entry.name));
+        }
+        let raw = hex::decode(&entry.hex_data)
+            .map_err(|_| format!("backup file {} has invalid hex", entry.name))?;
+        if sha256_hex(&raw) != entry.sha256 {
+            return Err(format!("backup file {} sha256 mismatch", entry.name));
+        }
+        match entry.name.as_str() {
+            "vault.json" => {
+                let st: AgentVaultState = serde_json::from_slice(&raw)
+                    .map_err(|e| format!("corrupt vault.json in backup: {e}"))?;
+                st.validate()?;
+                if st.vault_id != plain.vault_id
+                    || st.initial_root_address != plain.initial_root_address
+                    || st.current_root_address != plain.current_root_address
+                {
+                    return Err("backup vault.json metadata mismatch".to_string());
+                }
+                let op_sha = sha256_hex(&opening_bytes(&st.current_opening()?)?);
+                if op_sha != plain.current_opening_sha256 {
+                    return Err("backup current_opening_sha256 mismatch".to_string());
+                }
+                vault_state_opt = Some(st);
+            }
+            "vault.successors.jsonl" => {
+                if !raw.is_empty() {
+                    if *raw.last().unwrap_or(&0) != b'\n' {
+                        return Err("backup successor log has torn trailing line".to_string());
+                    }
+                    let txt = String::from_utf8(raw)
+                        .map_err(|_| "backup successor log invalid UTF-8".to_string())?;
+                    for line in txt.lines() {
+                        let e: SuccessorLogEntry = serde_json::from_str(line)
+                            .map_err(|err| format!("backup successor log invalid entry: {err}"))?;
+                        if e.schema != SUCCESSOR_LOG_SCHEMA {
+                            return Err("backup successor log schema mismatch".to_string());
+                        }
+                        let op = decode_vault_opening("backup.successor", &e.next_opening_hex)?;
+                        if op.root().to_bech32() != e.next_root_address
+                            || sha256_hex(&opening_bytes(&op)?) != e.opening_sha256
+                        {
+                            return Err("backup successor entry opening mismatch".to_string());
+                        }
+                        parsed_successors.push(e);
+                    }
+                }
+            }
+            "policy.json" => {
+                let mut pol: HostPolicy = serde_json::from_slice(&raw)
+                    .map_err(|e| format!("corrupt policy.json in backup: {e}"))?;
+                pol.validate_and_normalize()?;
+            }
+            "audit.jsonl" => {
+                let _ = String::from_utf8(raw)
+                    .map_err(|_| "backup audit.jsonl invalid UTF-8".to_string())?;
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    let vault_state = vault_state_opt
+        .ok_or_else(|| "backup is missing required vault.json".to_string())?;
+
+    // Cross-link every bundled successor entry against vault.json's vault_id & consensus policy.
+    let initial_op = decode_vault_opening("backup.initial_opening", &vault_state.initial_opening_hex)?;
+    for se in &parsed_successors {
+        if se.vault_id != vault_state.vault_id {
+            return Err("backup successor entry vault_id does not match vault.json".to_string());
+        }
+        let sop = decode_vault_opening("backup.successor_policy", &se.next_opening_hex)?;
+        if sop.program != initial_op.program
+            || sop.rules != initial_op.rules
+            || sop.claim_authority != initial_op.claim_authority
+            || sop.recovery_authority != initial_op.recovery_authority
+            || sop.deadline != initial_op.deadline
+        {
+            return Err("backup successor entry drifted from vault.json consensus policy".to_string());
+        }
+    }
+
+    Ok((outer, plain))
+}
+
+pub fn verify_backup(backup_path: &Path, passphrase: &Passphrase) -> Result<BackupSummary, String> {
+    let (outer, plain) = open_and_validate_backup(backup_path, passphrase)?;
+    Ok(BackupSummary {
+        ok: true,
+        backup_path: backup_path.display().to_string(),
+        vault_id: plain.vault_id,
+        seq: plain.seq,
+        made_at_unix: plain.made_at_unix,
+        initial_root_address: plain.initial_root_address,
+        current_root_address: plain.current_root_address,
+        current_opening_sha256: plain.current_opening_sha256,
+        bundled_files: plain.files.into_iter().map(|f| f.name).collect(),
+        outer_sha256: outer.sha256,
+    })
+}
+
+/// Restore a verified `.no1dbackup` archive to `target_vault_path` (`0600` atomic writes,
+/// refusing to overwrite existing files unless `allow_overwrite` is explicitly true).
+pub fn restore_backup(
+    backup_path: &Path,
+    target_vault_path: &Path,
+    passphrase: &Passphrase,
+    allow_overwrite: bool,
+) -> Result<BackupSummary, String> {
+    let (outer, plain) = open_and_validate_backup(backup_path, passphrase)?;
+    let no_overwrite = !allow_overwrite;
+
+    // Decode all files into memory first, then write with rollback snapshot on error.
+    let mut plan: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::with_capacity(plain.files.len());
+    for entry in &plain.files {
+        let dest = match entry.name.as_str() {
+            "vault.json" => target_vault_path.to_path_buf(),
+            "vault.successors.jsonl" => successor_log_path(target_vault_path),
+            "policy.json" => policy_path_for(target_vault_path),
+            "audit.jsonl" => audit_log_path(target_vault_path),
+            _ => return Err(format!("disallowed restore file {}", entry.name)),
+        };
+        if no_overwrite && dest.exists() {
+            return Err(format!(
+                "refusing to overwrite existing {} during restore",
+                dest.display()
+            ));
+        }
+        let raw = hex::decode(&entry.hex_data)
+            .map_err(|_| format!("invalid hex in {}", entry.name))?;
+        plan.push((dest, raw));
+    }
+
+    let mut backups_for_rollback: Vec<(std::path::PathBuf, Option<Vec<u8>>)> = Vec::new();
+    for (dest, raw) in plan {
+        let prev = if dest.exists() {
+            Some(read_regular_file_bounded(&dest, MAX_BACKUP_OUTER_BYTES, true)?)
+        } else {
+            None
+        };
+        if let Err(e) = write_atomic_0600(&dest, &raw, no_overwrite) {
+            for (old_path, old_data) in backups_for_rollback.into_iter().rev() {
+                match old_data {
+                    Some(bytes) => {
+                        let _ = write_atomic_0600(&old_path, &bytes, false);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&old_path);
+                    }
+                }
+            }
+            return Err(e);
+        }
+        backups_for_rollback.push((dest, prev));
+    }
+
+    Ok(BackupSummary {
+        ok: true,
+        backup_path: backup_path.display().to_string(),
+        vault_id: plain.vault_id,
+        seq: plain.seq,
+        made_at_unix: plain.made_at_unix,
+        initial_root_address: plain.initial_root_address,
+        current_root_address: plain.current_root_address,
+        current_opening_sha256: plain.current_opening_sha256,
+        bundled_files: plain.files.into_iter().map(|f| f.name).collect(),
+        outer_sha256: outer.sha256,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{opening_to_hex, VaultConfig, VAULT_STATE_SCHEMA};
+    use noid_vault_core::{
+        addr, audit_vault_before_deposit, state_counters, MmVaultParams,
+        MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY,
+    };
+
+    #[test]
+    fn backup_pack_verify_restore_and_tamper_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("agent-01.vault.json");
+        let backup_path = dir.path().join("agent-01.no1dbackup");
+        let restored_path = dir.path().join("restored").join("agent-01.vault.json");
+
+        let params = MmVaultParams {
+            spending_key: addr([0x11; 32]),
+            recovery_key: addr([0x22; 32]),
+            payout_recipient: None,
+            start_height: 300_000,
+            period_blocks: 288,
+            budget_micronoid: 50_000_000,
+            max_payout_micronoid: 50_000_000,
+            min_retained_micronoid: 10_000_000,
+            recover_at: 310_000,
+            max_fee_micronoid: MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY,
+        };
+        let (compiled, _) = audit_vault_before_deposit(&params, false).unwrap();
+        let op_hex = opening_to_hex(compiled.opening()).unwrap();
+        let root = compiled.root_address().to_bech32();
+        let [rem, reset] = state_counters(compiled.opening());
+        let st = AgentVaultState {
+            schema: VAULT_STATE_SCHEMA.to_string(),
+            vault_id: "agent-01".to_string(),
+            label: "Primary Agent".to_string(),
+            created_at_unix: 1_760_000_000,
+            params: VaultConfig {
+                spending_key: params.spending_key.to_bech32(),
+                recovery_key: params.recovery_key.to_bech32(),
+                payout_recipient: None,
+                start_height: params.start_height,
+                period_blocks: params.period_blocks,
+                budget_micronoid: params.budget_micronoid,
+                max_payout_micronoid: params.max_payout_micronoid,
+                min_retained_micronoid: params.min_retained_micronoid,
+                recover_at: params.recover_at,
+                max_fee_micronoid: params.max_fee_micronoid,
+            },
+            initial_root_address: root.clone(),
+            current_root_address: root,
+            initial_opening_hex: op_hex.clone(),
+            history_base_opening_hex: None,
+            current_opening_hex: op_hex,
+            tracked_balance_micronoid: 5_000_000_000,
+            remaining_budget_micronoid: rem,
+            next_reset_height: reset,
+            last_noid_tip: 300_000,
+            observed_confirmed_tip: 300_000,
+            next_receipt_seq: 1,
+            backup_seq: 0,
+            closed: false,
+            pending_tx: None,
+            history: Vec::new(),
+        };
+        st.save_new(&vault_path).unwrap();
+        let mut pol = HostPolicy::default();
+        pol.frozen = true;
+        pol.save(&vault_path).unwrap();
+
+        let pass = Passphrase::new("backup-passphrase-strong-1".into()).unwrap();
+        let wrong = Passphrase::new("backup-passphrase-wrong-9".into()).unwrap();
+
+        let summary = pack_backup(&vault_path, &backup_path, &pass, KdfParams::fast_for_tests()).unwrap();
+        assert!(summary.ok);
+        assert_eq!(summary.seq, 1);
+
+        assert!(verify_backup(&backup_path, &wrong).is_err());
+        let ver = verify_backup(&backup_path, &pass).unwrap();
+        assert_eq!(ver.outer_sha256, summary.outer_sha256);
+
+        // Restore into clean directory
+        restore_backup(&backup_path, &restored_path, &pass, false).unwrap();
+        let restored_st = AgentVaultState::load(&restored_path).unwrap();
+        assert_eq!(restored_st, st);
+        let restored_pol = HostPolicy::load_or_default(&restored_path).unwrap();
+        assert!(restored_pol.frozen);
+
+        // Refuses overwrite by default
+        assert!(restore_backup(&backup_path, &restored_path, &pass, false).is_err());
+
+        // Tampered outer sha256 rejected
+        let mut raw = std::fs::read_to_string(&backup_path).unwrap();
+        raw = raw.replace(&summary.outer_sha256, &"00".repeat(32));
+        std::fs::write(&backup_path, raw).unwrap();
+        assert!(verify_backup(&backup_path, &pass).is_err());
+    }
+}
