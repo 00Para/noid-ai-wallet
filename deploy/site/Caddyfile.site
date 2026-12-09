@@ -1,0 +1,25 @@
+www.no1dwallet.tech {
+	redir https://no1dwallet.tech{uri} permanent
+}
+
+no1dwallet.tech {
+	root * /var/www/no1dwallet
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
+		-Server
+	}
+
+	@agent_docs path /llms.txt /SKILL.md /.well-known/mcp/server.json
+	header @agent_docs Access-Control-Allow-Origin "*"
+
+	@md path /SKILL.md
+	header @md Content-Type "text/markdown; charset=utf-8"
+
+	file_server
+}

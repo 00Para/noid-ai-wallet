@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Allow: /llms.txt
+Allow: /SKILL.md
+Allow: /.well-known/mcp/server.json

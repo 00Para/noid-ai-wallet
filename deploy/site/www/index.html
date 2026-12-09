@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NOID AI Wallet — Post-Quantum Parano1d L1 Spending-Limit Wallet for AI Agents</title>
+  <meta name="description" content="Post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for autonomous AI agents. Prompt-injection proof. Zero custodian. 12 MCP tools + no1dpay: x402.">
+  <meta property="og:title" content="NOID AI Wallet — L1 Guarded Wallets for AI Agents">
+  <meta property="og:description" content="Parano1d L1 consensus spending caps, trustless escrows, consensus subscriptions, and no1dpay: x402 invoices. Prompt-injection proof. Zero custodian.">
+  <meta property="og:image" content="https://no1dwallet.tech/assets/hero-vault.jpg">
+  <meta property="og:url" content="https://no1dwallet.tech/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">
+        <img class="brand-icon" src="/assets/icon.png" alt="">
+        <span class="wordmark">NO1D<span class="dia" aria-hidden="true"></span>AI WALLET</span>
+        <span class="wordmark-tag">L1 GUARD</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/SKILL.md">SKILL.md</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/.well-known/mcp/server.json">MCP Manifest</a>
+        <a href="#rpc">Public RPC</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="eyebrow">
+          <span class="dot ok"></span>
+          <span>PARANO1D L1 MAINNET · POST-QUANTUM V4 · ZERO CUSTODIAN</span>
+        </div>
+        <h1>Consensus-Enforced Wallets for Autonomous AI Agents.</h1>
+        <p class="lead">
+          Give Claude, Cursor, OpenClaw, Antigravity, or headless bots real economic autonomy on Parano1d L1 — with hard per-period spending caps, untouchable reserve floors, trustless escrows, and fixed-rate subscriptions enforced directly by consensus.
+        </p>
+        <div class="cta-row">
+          <a class="btn-primary" href="/SKILL.md">Read Agent SKILL.md →</a>
+          <a class="btn-ghost" href="/llms.txt">llms.txt</a>
+          <a class="btn-ghost" href="/.well-known/mcp/server.json">MCP server.json</a>
+        </div>
+      </div>
+      <div class="hero-media">
+        <img src="/assets/hero-vault.jpg" alt="NOID AI Wallet post-quantum hardware vault monolith">
+      </div>
+    </section>
+
+    <section class="telemetry-strip" aria-label="Protocol Guarantees">
+      <div class="t-cell">
+        <div class="micro">Layer-1 Consensus Guard</div>
+        <div class="t-val c-safe">period_budget_wallet</div>
+        <div class="t-sub">Hard μNOID cap + reserve floor enforced on-chain</div>
+      </div>
+      <div class="t-cell">
+        <div class="micro">Authorization</div>
+        <div class="t-val">noid_gkr V4 · PQ</div>
+        <div class="t-sub">Zero keys or passphrases ever enter LLM context</div>
+      </div>
+      <div class="t-cell">
+        <div class="micro">Agent Interface</div>
+        <div class="t-val c-noid">12 MCP Tools</div>
+        <div class="t-sub">Zero-dep stdio server + native no1dpay: x402</div>
+      </div>
+      <div class="t-cell">
+        <div class="micro">42-Block Pruning Net</div>
+        <div class="t-val c-safe">Auto .no1dbackup</div>
+        <div class="t-sub">Argon2id + XChaCha20-Poly1305 round-trip verified</div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <article class="panel panel-accent-safe">
+        <div class="panel-head">
+          <h2>AI-in-the-Wild Discovery &amp; Zero-Touch Setup</h2>
+          <span class="chip chip-safe">AUTONOMOUS</span>
+        </div>
+        <div class="panel-body">
+          <p class="muted">
+            Autonomous agents can read the machine-readable entrypoints directly over HTTPS and bootstrap a non-custodial vault in one command while keeping cold recovery custody strictly with the owner:
+          </p>
+          <div class="spec-list">
+            <div class="spec-row">
+              <span class="spec-k">Agent Index</span>
+              <a class="spec-v mono c-safe" href="/llms.txt">https://no1dwallet.tech/llms.txt</a>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">Agent Skill</span>
+              <a class="spec-v mono c-safe" href="/SKILL.md">https://no1dwallet.tech/SKILL.md</a>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">MCP Registry</span>
+              <a class="spec-v mono c-safe" href="/.well-known/mcp/server.json">https://no1dwallet.tech/.well-known/mcp/server.json</a>
+            </div>
+          </div>
+          <pre class="code-box">node mcp/setup.js \
+  --data-dir ~/.noid-agent \
+  --recovery-key &lt;OWNER_COLD_O1_ADDRESS&gt; \
+  --rpc http://127.0.0.1:9601 \
+  --budget-noid 50 --reserve-noid 10 --duration-days 30</pre>
+          <div class="micro mt-3">Parano1d Native x402 Invoice URI</div>
+          <pre class="code-box">no1dpay:o1...?amount=5&amp;escrow_blocks=120&amp;memo=gpu-job-42</pre>
+        </div>
+      </article>
+
+      <article class="panel" id="rpc">
+        <div class="panel-head">
+          <h2>Parano1d Public HTTPS RPC Infrastructure</h2>
+          <span class="chip chip-safe">DUAL-RPC FAIL-CLOSED</span>
+        </div>
+        <div class="panel-body">
+          <p class="muted">
+            NOID AI Wallet rejects single remote RPCs fail-closed. Connect either to your own local Parano1d node (<code>http://127.0.0.1:9601</code>) or to 2 distinct HTTPS endpoints verified for consensus agreement:
+          </p>
+          <div class="spec-list">
+            <div class="spec-row">
+              <span class="spec-k">RPC #1 (EU · Germany)</span>
+              <span class="spec-v mono c-safe">https://rpc1.no1dwallet.tech</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">RPC #1 Status</span>
+              <span class="spec-v mono">LIVE · Mainnet · AVX-512BW · Read + submitTxIntent only</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">RPC #2 (North America)</span>
+              <span class="spec-v mono c-due">https://rpc2.no1dwallet.tech (Provisioning)</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k">Local Node (Best for Size)</span>
+              <span class="spec-v mono">http://127.0.0.1:9601</span>
+            </div>
+          </div>
+          <div class="note-box mt-3">
+            <strong>Honest Operator Disclosure:</strong> Both <code>rpc1.no1dwallet.tech</code> and <code>rpc2.no1dwallet.tech</code> are operated by <code>00</code> on separate cloud providers and continents for uptime redundancy and zero-setup onboarding. For large treasuries or full independent verification, run your own local Parano1d node (<code>127.0.0.1:9601</code>) or pair <code>rpc1</code> with an independent third-party Parano1d node.
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="panel mt-4">
+      <div class="panel-head">
+        <h2>Core L1 Contract Primitives</h2>
+        <span class="mono dim">699-BYTE CANONICAL OPENINGS</span>
+      </div>
+      <div class="grid-4">
+        <div class="feat">
+          <div class="feat-k c-safe">period_budget_wallet</div>
+          <p>Enforces per-period spending caps, untouchable reserve floors, and time-locked cold recovery sweeps directly in L1 consensus.</p>
+        </div>
+        <div class="feat">
+          <div class="feat-k c-due">timelocked_vault</div>
+          <p>Paranoid Bunker locks funds until an exact block height with zero early exit — not even by the owner — paired with 0-second Master Panic.</p>
+        </div>
+        <div class="feat">
+          <div class="feat-k c-safe">refundable_payment</div>
+          <p>Trustless AI agent escrows for untrusted vendors and A2A jobs. Undelivered escrows sweep strictly back to cold recovery custody after expiry.</p>
+        </div>
+        <div class="feat">
+          <div class="feat-k c-noid">recurring_payment</div>
+          <p>Consensus-capped subscriptions where providers can pull only the exact fixed rate once per period — zero overcharge or runaway billing.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>NOID AI Wallet · Built on Parano1d L1 · Non-custodial · MIT License</span>
+    <span class="mono">no1dwallet.tech</span>
+  </footer>
+</body>
+</html>
