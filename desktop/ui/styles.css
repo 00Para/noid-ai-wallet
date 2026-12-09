@@ -266,6 +266,12 @@ body {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--quiet);
+  cursor: pointer;
+}
+
+.ticker-pill:hover {
+  border-color: var(--edge);
+  color: var(--text);
 }
 
 .dot {
@@ -919,6 +925,12 @@ button:disabled {
   padding: 9px 16px;
   border-bottom: 1px solid var(--rule);
   font-size: 12px;
+  cursor: pointer;
+  transition: background-color 90ms ease;
+}
+
+.ledger-row:hover {
+  background: rgba(62, 230, 184, 0.04);
 }
 
 .ledger-row:last-child {
@@ -927,6 +939,68 @@ button:disabled {
 
 .ledger-row.blocked {
   background: rgba(255, 107, 107, 0.05);
+}
+
+.ledger-row.blocked:hover {
+  background: rgba(255, 107, 107, 0.09);
+}
+
+.ledger-proof {
+  padding: 10px 16px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--rule);
+  display: grid;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--quiet);
+}
+
+.ledger-proof-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ledger-proof-k {
+  color: var(--faint);
+  flex-shrink: 0;
+}
+
+.ledger-proof-v {
+  color: var(--text);
+  word-break: break-all;
+  text-align: right;
+}
+
+/* Multi-shard auto-routing fleet bar */
+.fleet-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  margin-bottom: 10px;
+  background: var(--safe-bg);
+  border: 1px solid var(--safe-rule);
+  border-left: 3px solid var(--safe);
+  border-radius: var(--r-panel);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--quiet);
+}
+
+.swap-funnel {
+  margin-top: 12px;
+  padding: 11px 13px;
+  background: var(--panel-alt);
+  border: 1px solid var(--rule-2);
+  border-left: 3px solid var(--noid);
+  border-radius: 0 var(--r-ctl) var(--r-ctl) 0;
+  display: grid;
+  gap: 6px;
 }
 
 .ledger-time {

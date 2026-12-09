@@ -26,4 +26,13 @@ contextBridge.exposeInMainWorld("noidWallet", Object.freeze({
   createSubscription: (req) => ipcRenderer.invoke("wallet:create-sub", req),
   saveAlerts: (cfg) => ipcRenderer.invoke("wallet:save-alerts", cfg),
   sendTestAlert: () => ipcRenderer.invoke("wallet:test-alert"),
+  executeEscrowColdRefund: (vaultId, escrowId, passphrase) =>
+    ipcRenderer.invoke("wallet:escrow-cold-refund", { vaultId, escrowId, passphrase }),
+  executeSubscriptionColdCancel: (vaultId, subId, passphrase) =>
+    ipcRenderer.invoke("wallet:sub-cold-cancel", { vaultId, subId, passphrase }),
+  executeBunkerUnlock: (bunkerId, vaultId, passphrase) =>
+    ipcRenderer.invoke("wallet:bunker-unlock", { bunkerId, vaultId, passphrase }),
+  simulateAttack: (vaultId, triggerTripwire = false) =>
+    ipcRenderer.invoke("wallet:simulate-attack", { vaultId, triggerTripwire: Boolean(triggerTripwire) }),
+  installMcpClient: (clientKey) => ipcRenderer.invoke("wallet:install-mcp", String(clientKey || "")),
 }));

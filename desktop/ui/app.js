@@ -11,6 +11,8 @@
   const api = window.noidWallet;
   let currentState = null;
   let activeMcpClient = "claudeDesktop";
+  let custodyMode = "generate";
+  let pendingColdAction = null;
   let selectedPeriodBlocks = 2880;
   let refreshInFlight = false;
 
@@ -162,21 +164,48 @@
         badge: r.kind === "recover" ? "SWEEP" : "PAID",
         amount: `${r.amount_noid} NOID`,
         detail: `${r.to.slice(0, 12)}…${r.to.slice(-6)}${r.memo ? ` · ${r.memo}` : ""}`,
+        proof: {
+          txid: r.txid || null,
+          block_hash: r.block_hash || null,
+          opening_sha256: r.opening_sha256 || null,
+          to: r.to || null,
+          fee: r.fee_noid ? `${r.fee_noid} NOID` : null,
+          detail: r.memo || "Finalized on Parano1d L1",
+        },
       });
     }
     for (const a of auditEvents || []) {
       if (
         String(a.outcome || "").startsWith("blocked") ||
         a.outcome === "approval_required" ||
-        a.event === "tripwire_auto_freeze"
+        a.event === "tripwire_auto_freeze" ||
+        a.event === "simulated_prompt_injection"
       ) {
         items.push({
           ts: a.timestamp_unix || 0,
           blocked: true,
-          chipClass: a.outcome === "approval_required" ? "chip chip-due" : "chip chip-alarm",
-          badge: a.event === "tripwire_auto_freeze" ? "TRIPWIRE" : "BLOCKED",
+          chipClass:
+            a.outcome === "approval_required"
+              ? "chip chip-due"
+              : a.event === "simulated_prompt_injection"
+              ? "chip chip-due"
+              : "chip chip-alarm",
+          badge:
+            a.event === "tripwire_auto_freeze"
+              ? "TRIPWIRE"
+              : a.event === "simulated_prompt_injection"
+              ? "SIM BLOCKED"
+              : "BLOCKED",
           amount: a.amount_noid ? `${a.amount_noid} NOID` : "—",
           detail: a.detail || a.outcome || "Refused by guardrail",
+          proof: {
+            txid: a.txid || null,
+            block_hash: null,
+            opening_sha256: null,
+            to: a.to || null,
+            fee: null,
+            detail: a.detail || a.outcome || "Refused by guardrail",
+          },
         });
       }
     }
@@ -194,7 +223,7 @@
         el(
           "div",
           "mono dim",
-          "No L1 executions yet. Deposit NOID or connect your AI client on the right — every payout and blocked prompt-injection attempt prints here."
+          "No L1 executions yet. Deposit NOID, connect your AI client on the right, or click 'Test Guardrail' above to run a live prompt-injection simulation."
         )
       );
       feed.appendChild(empty);
@@ -210,8 +239,44 @@
       row.appendChild(badgeWrap);
       row.appendChild(el("span", "ledger-amt", it.amount));
       row.appendChild(el("span", "ledger-detail", it.detail));
+
+      const drawer = el("div", "ledger-proof hidden");
+      const addProofRow = (k, v) => {
+        if (!v) return;
+        const pr = el("div", "ledger-proof-row");
+        pr.appendChild(el("span", "ledger-proof-k", k));
+        pr.appendChild(el("span", "ledger-proof-v", v));
+        drawer.appendChild(pr);
+      };
+      addProofRow("TARGET", it.proof.to);
+      addProofRow("TXID", it.proof.txid);
+      addProofRow("BLOCK HASH", it.proof.block_hash);
+      addProofRow("699B OPENING SHA-256", it.proof.opening_sha256);
+      addProofRow("L1 FEE", it.proof.fee);
+      addProofRow("DETAIL", it.proof.detail);
+      if (it.proof.txid) {
+        const copyBtn = el("button", "btn-ghost btn-sm mt-2", "Copy TXID");
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          await api.copyText(it.proof.txid);
+          showToast("TXID copied.");
+        });
+        drawer.appendChild(copyBtn);
+      }
+
+      row.addEventListener("click", () => drawer.classList.toggle("hidden"));
       feed.appendChild(row);
+      feed.appendChild(drawer);
     }
+  }
+
+  function openColdSignModal(actionSpec) {
+    pendingColdAction = actionSpec;
+    $("cold-sign-title").textContent = actionSpec.title;
+    $("cold-sign-desc").textContent = actionSpec.desc;
+    $("cold-sign-pass").value = "";
+    $("modal-cold-sign").classList.remove("hidden");
   }
 
   function renderBunkers(bunkers) {
@@ -237,14 +302,29 @@
       left.appendChild(
         el("div", "contract-meta", `Unlock #${Number(b.unlock_height).toLocaleString()} · ${b.root_address.slice(0, 14)}…`)
       );
+      const actions = el("div", "row");
       const btnCopy = el("button", "btn-ghost btn-sm", "Copy");
       btnCopy.type = "button";
       btnCopy.addEventListener("click", async () => {
         await api.copyText(b.root_address);
         showToast("Bunker address copied.");
       });
+      actions.appendChild(btnCopy);
+      if (b.can_unlock_now && !b.closed) {
+        const btnUnlock = el("button", "btn-primary btn-sm", "Unlock");
+        btnUnlock.type = "button";
+        btnUnlock.addEventListener("click", () =>
+          openColdSignModal({
+            type: "bunker",
+            id: b.bunker_id,
+            title: `Unlock Paranoid Bunker · ${b.label}`,
+            desc: `Sweep ${b.balance_noid} NOID from timelocked_vault back to cold owner address ${b.owner_address}.`,
+          })
+        );
+        actions.appendChild(btnUnlock);
+      }
       row.appendChild(left);
-      row.appendChild(btnCopy);
+      row.appendChild(actions);
       box.appendChild(row);
     }
   }
@@ -275,14 +355,29 @@
         left.appendChild(
           el("div", "contract-meta", `Payee ${e.payee_address.slice(0, 14)}… · Cold refund in ${e.approx_time_until_refund}`)
         );
+        const actions = el("div", "row");
         const btn = el("button", "btn-ghost btn-sm", "Copy Addr");
         btn.type = "button";
         btn.addEventListener("click", async () => {
           await api.copyText(e.root_address);
           showToast("Escrow funding address copied.");
         });
+        actions.appendChild(btn);
+        if (e.can_refund_now && !e.closed) {
+          const btnRef = el("button", "btn-amber btn-sm", "Cold Refund");
+          btnRef.type = "button";
+          btnRef.addEventListener("click", () =>
+            openColdSignModal({
+              type: "escrow",
+              id: e.escrow_id,
+              title: `Cold Refund Escrow · ${e.escrow_id}`,
+              desc: `Sweep ${e.balance_noid} NOID from expired escrow directly to your cold recovery address ${e.payer_address}.`,
+            })
+          );
+          actions.appendChild(btnRef);
+        }
         row.appendChild(left);
-        row.appendChild(btn);
+        row.appendChild(actions);
         escBox.appendChild(row);
       }
     }
@@ -303,14 +398,29 @@
         left.appendChild(
           el("div", "contract-meta", `Paid ${s.claims_paid} cycles · Cold cancel in ${s.approx_time_until_cancel}`)
         );
+        const actions = el("div", "row");
         const btn = el("button", "btn-ghost btn-sm", "Copy Addr");
         btn.type = "button";
         btn.addEventListener("click", async () => {
           await api.copyText(s.current_root_address);
           showToast("Subscription address copied.");
         });
+        actions.appendChild(btn);
+        if (s.can_cancel_now && !s.closed) {
+          const btnCan = el("button", "btn-amber btn-sm", "Cold Cancel");
+          btnCan.type = "button";
+          btnCan.addEventListener("click", () =>
+            openColdSignModal({
+              type: "sub",
+              id: s.sub_id,
+              title: `Cold Cancel Subscription · ${s.label}`,
+              desc: `Sweep remaining ${s.balance_noid} NOID directly to your cold recovery address ${s.payer_address}.`,
+            })
+          );
+          actions.appendChild(btnCan);
+        }
         row.appendChild(left);
-        row.appendChild(btn);
+        row.appendChild(actions);
         subBox.appendChild(row);
       }
     }
@@ -322,6 +432,17 @@
     if (!snip) return;
     $("mcp-file-hint").textContent = `FILE: ${snip.fileHint}`;
     $("mcp-json-box").textContent = snip.json;
+    const installBtn = $("btn-install-mcp");
+    if (activeMcpClient === "claudeDesktop") {
+      installBtn.disabled = false;
+      installBtn.textContent = "Install to Claude";
+    } else if (activeMcpClient === "cursor") {
+      installBtn.disabled = false;
+      installBtn.textContent = "Install to Cursor";
+    } else {
+      installBtn.disabled = true;
+      installBtn.textContent = "Use Copy JSON →";
+    }
   }
 
   function renderDashboard(state) {
@@ -368,6 +489,29 @@
     sel.classList.toggle("hidden", state.vaultIds.length < 2);
 
     const st = state.status;
+    // Multi-shard Auto-Routing Fleet Bar
+    const fleetBar = $("fleet-bar");
+    if (state.shardPool && state.shardPool.total_shards > 1) {
+      fleetBar.classList.remove("hidden");
+      $("fleet-summary").textContent =
+        `AUTO-SHARD FLEET · ${state.shardPool.total_shards} SHARDS · ${state.shardPool.ready_shards} READY · ${state.shardPool.busy_shards} CONFIRMING · ${state.shardPool.total_balance_noid} NOID TOTAL`;
+    } else {
+      fleetBar.classList.add("hidden");
+    }
+
+    // MCP Session Armed status
+    const armedChip = $("mcp-armed-chip");
+    const wipedBanner = $("hot-wiped-banner");
+    if (state.hotSessionArmed) {
+      armedChip.className = "chip chip-safe";
+      armedChip.textContent = "MCP ARMED";
+      wipedBanner.classList.add("hidden");
+    } else {
+      armedChip.className = "chip chip-alarm";
+      armedChip.textContent = "HOT KEY WIPED";
+      wipedBanner.classList.remove("hidden");
+    }
+
     $("dash-vault-name").textContent = st.label || st.vault_id;
     $("dash-balance").textContent = st.balance_noid;
     $("badge-reserve").textContent = st.reserve_floor_noid;
@@ -442,8 +586,7 @@
       activeEl === $("p-auto-freeze");
     if (!editingPolicy) {
       const pol = st.policy || {};
-      $("p-threshold").value =
-        pol.approval_threshold_micronoid != null ? String(pol.approval_threshold_micronoid / 1_000_000) : "";
+      $("p-threshold").value = pol.approval_threshold_noid || "";
       $("p-allowlist").value = (pol.recipient_allowlist || []).join(", ");
       $("p-require-al").checked = Boolean(pol.require_allowlist);
       $("p-auto-freeze").checked = pol.auto_freeze_on_violation !== false;
@@ -484,11 +627,19 @@
     }
   }
 
-  // Modal close handlers
+  // Modal close handlers (L-1: always clear password fields & pendingColdAction on close)
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = $(btn.dataset.close);
-      if (target) target.classList.add("hidden");
+      if (target) {
+        target.querySelectorAll('input[type="password"]').forEach((inp) => {
+          inp.value = "";
+        });
+        if (btn.dataset.close === "modal-cold-sign") {
+          pendingColdAction = null;
+        }
+        target.classList.add("hidden");
+      }
     });
   });
 
@@ -531,17 +682,37 @@
     $(id).addEventListener("input", updateSetupSpecPreview);
   });
 
+  $("custody-mode-tabs").querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      custodyMode = btn.dataset.mode;
+      $("custody-mode-tabs").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("wrap-rec-pass").classList.toggle("hidden", custodyMode !== "generate");
+      $("wrap-rec-addr").classList.toggle("hidden", custodyMode !== "external");
+    });
+  });
+
   $("create-vault-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const recPass = $("f-rec-pass").value;
+    const recAddr = $("f-rec-addr").value.trim();
     const bakPass = $("f-bak-pass").value;
     const bakPass2 = $("f-bak-pass2").value;
     if (bakPass !== bakPass2) {
       showToast("Backup passphrases do not match.");
       return;
     }
-    if (recPass === bakPass) {
-      showToast("Cold recovery passphrase and .no1dbackup passphrase must differ.");
+    if (custodyMode === "generate") {
+      if (recPass.length < 8) {
+        showToast("Cold recovery passphrase must be at least 8 characters.");
+        return;
+      }
+      if (recPass === bakPass) {
+        showToast("Cold recovery passphrase and .no1dbackup passphrase must differ.");
+        return;
+      }
+    } else if (!recAddr) {
+      showToast("Enter your existing cold Parano1d address (o1... or noid1...).");
       return;
     }
     const btn = $("btn-create-submit");
@@ -562,11 +733,12 @@
         startHeight: Number($("f-start-height").value),
         periodBlocks: selectedPeriodBlocks,
         recoverAt: Number($("f-recover-at").value),
-        recoveryPassphrase: recPass,
+        ...(custodyMode === "external" ? { recoveryKey: recAddr } : { recoveryPassphrase: recPass }),
         backupPassphrase: bakPass,
         enableMcpSigning: true,
       });
       $("f-rec-pass").value = "";
+      $("f-rec-addr").value = "";
       $("f-bak-pass").value = "";
       $("f-bak-pass2").value = "";
       setOnboardingStep(1);
@@ -596,9 +768,94 @@
     await api.copyText(currentState.status.current_root_address);
     showToast("Deposit address copied.");
   });
+  $("btn-copy-swap-addr").addEventListener("click", async () => {
+    if (!currentState || !currentState.status) return;
+    await api.copyText(currentState.status.current_root_address);
+    showToast("Vault address copied — paste as NOID destination in No1d Swap.");
+  });
   $("btn-print-sheet").addEventListener("click", async () => {
     if (!currentState || !currentState.activeVaultId) return;
     await api.openRecoverySheet(currentState.activeVaultId);
+  });
+
+  // Node / RPC Settings Modal
+  $("btn-node-pill").addEventListener("click", () => {
+    const urls = (currentState && currentState.settings && currentState.settings.rpcUrls) || [];
+    $("n-rpc1").value = urls[0] || "http://127.0.0.1:18545";
+    $("n-rpc2").value = urls[1] || "";
+    $("modal-node").classList.remove("hidden");
+  });
+  $("btn-save-node").addEventListener("click", async () => {
+    const rpcUrls = [$("n-rpc1").value.trim(), $("n-rpc2").value.trim()].filter(Boolean);
+    try {
+      await api.saveSettings({
+        rpcUrls,
+        activeVaultId: currentState ? currentState.activeVaultId : null,
+      });
+      $("modal-node").classList.add("hidden");
+      showToast("Parano1d RPC endpoints saved.");
+      await refresh();
+    } catch (e) {
+      showToast(e.message || "Invalid RPC endpoints");
+    }
+  });
+
+  // Transient Cold Sign Modal (Escrow Refund / Sub Cancel / Bunker Unlock)
+  $("btn-exec-cold-sign").addEventListener("click", async () => {
+    if (!pendingColdAction || !currentState) return;
+    const pass = $("cold-sign-pass").value;
+    $("cold-sign-pass").value = "";
+    if (!pass) {
+      showToast("Enter your cold recovery passphrase.");
+      return;
+    }
+    const btn = $("btn-exec-cold-sign");
+    btn.disabled = true;
+    try {
+      if (pendingColdAction.type === "escrow") {
+        await api.executeEscrowColdRefund(currentState.activeVaultId, pendingColdAction.id, pass);
+        showToast("Escrow cold refund broadcast to Parano1d L1.");
+      } else if (pendingColdAction.type === "sub") {
+        await api.executeSubscriptionColdCancel(currentState.activeVaultId, pendingColdAction.id, pass);
+        showToast("Subscription cold cancel broadcast to Parano1d L1.");
+      } else if (pendingColdAction.type === "bunker") {
+        await api.executeBunkerUnlock(pendingColdAction.id, currentState.activeVaultId, pass);
+        showToast("Paranoid Bunker unlock broadcast to Parano1d L1.");
+      }
+      $("modal-cold-sign").classList.add("hidden");
+      pendingColdAction = null;
+      await refresh();
+    } catch (e) {
+      showToast(e.message || "Cold L1 settlement failed");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Live Prompt-Injection Attack Simulator
+  $("btn-sim-attack").addEventListener("click", async () => {
+    if (!currentState) return;
+    const btn = $("btn-sim-attack");
+    btn.disabled = true;
+    try {
+      const rep = await api.simulateAttack(currentState.activeVaultId, false);
+      showToast(`BLOCKED (${rep.block_code}): ${rep.attempted_noid} NOID drain stopped by L1 guardrail.`);
+      await refresh();
+    } catch (e) {
+      showToast(e.message || "Guardrail simulation failed");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // 1-Click MCP Auto-Installer (Claude Desktop & Cursor)
+  $("btn-install-mcp").addEventListener("click", async () => {
+    try {
+      const res = await api.installMcpClient(activeMcpClient);
+      showToast(`Installed into ${activeMcpClient === "claudeDesktop" ? "Claude Desktop" : "Cursor"} (backup saved). Restart client to activate.`);
+    } catch (e) {
+      showToast(e.message || "Auto-install failed — use Copy Config JSON");
+    }
   });
 
   $("btn-freeze").addEventListener("click", async () => {
@@ -757,9 +1014,9 @@
     }
   });
 
-  // Paranoid Mode modal
+  // Paranoid Mode modal (H-5: always sync cold owner address from active vault)
   $("btn-paranoid").addEventListener("click", () => {
-    if (currentState && currentState.status && currentState.status.recovery_key && !$("b-owner").value) {
+    if (currentState && currentState.status && currentState.status.recovery_key) {
       $("b-owner").value = currentState.status.recovery_key;
     }
     $("modal-paranoid").classList.remove("hidden");

@@ -1,14 +1,77 @@
 {
   "name": "noid-ai-wallet",
   "productName": "NOID AI Wallet",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian.",
   "private": true,
   "main": "main.js",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "dist:dir": "electron-builder --mac --dir",
+    "dist:mac": "electron-builder --mac dmg zip"
+  },
+  "build": {
+    "appId": "org.parano1d.noid-ai-wallet",
+    "productName": "NOID AI Wallet",
+    "copyright": "Copyright (c) 2026 Parano1d / NOID AI Wallet",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "preload-sheet.js",
+      "lib/**/*",
+      "ui/**/*",
+      "package.json",
+      {
+        "from": "../mcp/lib",
+        "to": "mcp-lib"
+      },
+      "!test/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../target/release/noid-vault-cli",
+        "to": "bin/noid-vault-cli"
+      },
+      {
+        "from": "../mcp",
+        "to": "mcp",
+        "filter": [
+          "**/*",
+          "!test/**",
+          "!setup.js"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.finance",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "NOID AI Wallet v1.0"
+    }
   },
   "devDependencies": {
     "electron": "45.2.3",

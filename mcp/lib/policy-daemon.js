@@ -19,6 +19,7 @@ const { parseNoidToMicro, formatMicroToNoid, formatApproxBlocksTime } = require(
 const { validateRpcEndpoints } = require("./remote");
 const { createApprovalTicket, waitForHumanDecision } = require("./approval-bridge");
 const { createAlertClient } = require("./alerts");
+const { parseNo1dPayInvoice, buildNo1dPayInvoice } = require("./no1dpay");
 
 const PARANO1D_BLOCK_TIME_SEC = 30;
 const MAX_CLI_STDOUT_BYTES = 4 * 1024 * 1024;
@@ -108,8 +109,21 @@ function loadHostConfig(configPath) {
   }
   return {
     cliPath: path.resolve(cfg.cliPath),
+    vaultId: typeof cfg.vaultId === "string" && cfg.vaultId ? cfg.vaultId : null,
     vaultPath: path.resolve(cfg.vaultPath),
     shardPaths: Array.isArray(cfg.shardPaths) ? cfg.shardPaths.map((p) => path.resolve(p)) : [],
+    shardConfigs: Array.isArray(cfg.shardConfigs)
+      ? cfg.shardConfigs
+          .filter((sc) => sc && typeof sc === "object" && typeof sc.vaultPath === "string")
+          .map((sc) => ({
+            vaultId: typeof sc.vaultId === "string" ? sc.vaultId : null,
+            vaultPath: path.resolve(sc.vaultPath),
+            spendingWalletPath: sc.spendingWalletPath ? path.resolve(sc.spendingWalletPath) : null,
+            passphraseFile: sc.passphraseFile ? path.resolve(sc.passphraseFile) : null,
+            backupPath: sc.backupPath ? path.resolve(sc.backupPath) : null,
+            backupPassphraseFile: sc.backupPassphraseFile ? path.resolve(sc.backupPassphraseFile) : null,
+          }))
+      : [],
     spendingWalletPath: cfg.spendingWalletPath ? path.resolve(cfg.spendingWalletPath) : null,
     passphraseFile: cfg.passphraseFile ? path.resolve(cfg.passphraseFile) : null,
     rpcUrls: rpcs,
@@ -233,11 +247,105 @@ function createHostDaemon(config, deps = {}) {
     return out;
   }
 
-  function backupFlags() {
-    if (config.backupPath && config.backupPassphraseFile) {
-      return ["--backup-out", config.backupPath, "--backup-passphrase-file", config.backupPassphraseFile];
+  function backupFlagsFor(shard) {
+    const bp = shard ? shard.backupPath : config.backupPath;
+    const bpf = shard ? shard.backupPassphraseFile : config.backupPassphraseFile;
+    if (bp && bpf) {
+      return ["--backup-out", bp, "--backup-passphrase-file", bpf];
     }
     return [];
+  }
+
+  function backupFlags() {
+    return backupFlagsFor(null);
+  }
+
+  function primaryShard() {
+    return {
+      vaultId: resolveVaultIdSync(),
+      vaultPath: config.vaultPath,
+      spendingWalletPath: config.spendingWalletPath,
+      passphraseFile: config.passphraseFile,
+      backupPath: config.backupPath,
+      backupPassphraseFile: config.backupPassphraseFile,
+    };
+  }
+
+  /**
+   * Auto-Sharding Parallel Pool Router (Zero-Downtime Parano1d L1 Spends — C-1 Hardened):
+   * - ONLY routes to a secondary shard when `primStatus.busy === true` (confirming 18-block finality).
+   * - NEVER routes around a `frozen` or `closed` primary shard, NEVER routes if ANY shard in the
+   *   pool is `frozen`, and NEVER routes because a spend exceeded primary's period cap or reserve
+   *   floor (cap violations MUST fail closed on primary and fire Tripwire!).
+   * - Evaluates primary's Layer-2 policy (allowlist, max_single_pay, fixed payout_recipient) BEFORE
+   *   selecting any secondary shard so per-shard policies can NEVER be bypassed!
+   */
+  async function selectShardForSpend(cleanTo, amountMicroStr, hasContractFile) {
+    const prim = primaryShard();
+    if (hasContractFile || !Array.isArray(config.shardConfigs) || config.shardConfigs.length < 2) {
+      return prim;
+    }
+    const amt = BigInt(amountMicroStr);
+    const hasRpc = Boolean(config.rpcFile || (config.rpcUrls && config.rpcUrls.length > 0));
+    const statusArgs = (vp) => (hasRpc ? ["status", "--vault", vp, ...rpcFlags()] : ["status", "--vault", vp]);
+
+    let primStatus;
+    try {
+      primStatus = await runCli(config.cliPath, statusArgs(prim.vaultPath));
+    } catch {
+      return prim;
+    }
+    // Fail-closed: NEVER route around frozen/closed primary, and ONLY failover when primary is BUSY confirming finality!
+    if (primStatus.frozen || primStatus.closed || !primStatus.busy) {
+      return prim;
+    }
+
+    // Enforce primary's L1 fixed payout_recipient & Layer-2 policy BEFORE considering any secondary shard!
+    if (primStatus.payout_recipient && primStatus.payout_recipient !== cleanTo) {
+      return prim;
+    }
+    const primPol = primStatus.policy || {};
+    if (primPol.require_allowlist) {
+      const al = Array.isArray(primPol.recipient_allowlist) ? primPol.recipient_allowlist : [];
+      if (!al.includes(cleanTo)) return prim;
+    }
+    if (primPol.max_single_pay_micronoid != null && amt > BigInt(primPol.max_single_pay_micronoid)) {
+      return prim;
+    }
+    // Never allow failover to exceed primary's own period budget ceiling!
+    if (primStatus.period_budget_micronoid != null && amt > BigInt(primStatus.period_budget_micronoid)) {
+      return prim;
+    }
+
+    // Inspect all pool shards: if ANY shard in the pool is frozen, fail closed on primary!
+    const candidates = [];
+    for (const sc of config.shardConfigs) {
+      if (!sc || !sc.vaultPath || sc.vaultPath === prim.vaultPath) continue;
+      if (!sc.spendingWalletPath || !sc.passphraseFile) continue;
+      try {
+        const st = await runCli(config.cliPath, statusArgs(sc.vaultPath));
+        if (st.frozen) return prim; // Fleet-wide freeze invariant!
+        if (st.closed || st.busy) continue;
+        const feeHeadroom = BigInt(st.max_fee_micronoid || 26_500);
+        const needed = amt + feeHeadroom;
+        if (
+          BigInt(st.remaining_budget_micronoid || 0) >= amt &&
+          BigInt(st.spendable_above_reserve_micronoid || 0) >= needed
+        ) {
+          candidates.push({
+            vaultId: sc.vaultId || st.vault_id || prim.vaultId,
+            vaultPath: sc.vaultPath,
+            spendingWalletPath: sc.spendingWalletPath,
+            passphraseFile: sc.passphraseFile,
+            backupPath: sc.backupPath || null,
+            backupPassphraseFile: sc.backupPassphraseFile || null,
+          });
+        }
+      } catch {
+        // skip unreadable shard
+      }
+    }
+    return candidates[0] || prim;
   }
 
   async function walletBalance() {
@@ -303,7 +411,12 @@ function createHostDaemon(config, deps = {}) {
     if (!config.rpcFile && (!config.rpcUrls || config.rpcUrls.length === 0)) {
       throw new Error("No Parano1d RPC configured for live payments.");
     }
-    if (!config.spendingWalletPath || !config.passphraseFile) {
+    const shard = await selectShardForSpend(
+      cleanTo,
+      amountMicro,
+      Boolean(_contractContext && _contractContext.contractFile)
+    );
+    if (!shard.spendingWalletPath || !shard.passphraseFile) {
       throw new Error("Host spending signer is not configured on this machine.");
     }
 
@@ -317,7 +430,7 @@ function createHostDaemon(config, deps = {}) {
     const dryArgs = [
       "pay",
       "--vault",
-      config.vaultPath,
+      shard.vaultPath,
       "--to",
       cleanTo,
       "--amount-micronoid",
@@ -345,13 +458,13 @@ function createHostDaemon(config, deps = {}) {
         };
       }
       // Create approval ticket for the Desktop UI & Telegram with full unmasked counterparty details (C-3).
-      const st = await runCli(config.cliPath, ["status", "--vault", config.vaultPath]);
+      const st = await runCli(config.cliPath, ["status", "--vault", shard.vaultPath]);
       const displayMemo =
         _contractContext && _contractContext.userMemo
           ? `${cleanMemo} — ${_contractContext.userMemo}`
           : cleanMemo;
       const ticket = approvalBridge.createApprovalTicket(config.approvalDir, {
-        vault_id: st.vault_id || "agent-vault",
+        vault_id: st.vault_id || shard.vaultId,
         to: cleanTo,
         amount_micronoid: amountMicro,
         amount_noid: formatMicroToNoid(amountMicro),
@@ -364,7 +477,7 @@ function createHostDaemon(config, deps = {}) {
       });
       notify({
         type: "approval_required",
-        vault_id: st.vault_id,
+        vault_id: st.vault_id || shard.vaultId,
         ticket_id: ticket.id,
         to: cleanTo,
         counterparty: _contractContext ? _contractContext.counterparty : null,
@@ -391,7 +504,7 @@ function createHostDaemon(config, deps = {}) {
     } else if (!dryRes.ok) {
       notify({
         type: "blocked_attack",
-        vault_id: resolveVaultIdSync(),
+        vault_id: shard.vaultId,
         block_code: dryRes.block_code || "blocked",
         tripwire_triggered: Boolean(dryRes.tripwire_triggered),
         to: (_contractContext && _contractContext.counterparty) || cleanTo,
@@ -413,7 +526,7 @@ function createHostDaemon(config, deps = {}) {
     const liveArgs = [
       "pay",
       "--vault",
-      config.vaultPath,
+      shard.vaultPath,
       "--to",
       cleanTo,
       "--amount-micronoid",
@@ -421,11 +534,11 @@ function createHostDaemon(config, deps = {}) {
       "--memo",
       cleanMemo,
       "--wallet",
-      config.spendingWalletPath,
+      shard.spendingWalletPath,
       "--passphrase-file",
-      config.passphraseFile,
+      shard.passphraseFile,
       ...contractFlags,
-      ...backupFlags(),
+      ...backupFlagsFor(shard),
       ...rpcFlags(),
     ];
     if (humanApproved) liveArgs.push("--human-approved");
@@ -433,8 +546,10 @@ function createHostDaemon(config, deps = {}) {
     const liveRes = await runCli(config.cliPath, liveArgs);
     const out = {
       ok: Boolean(liveRes.ok),
+      vault_id: shard.vaultId,
       status: liveRes.status,
       block_code: liveRes.block_code || null,
+      tripwire_triggered: Boolean(liveRes.tripwire_triggered),
       txid: liveRes.txid || null,
       to: liveRes.to || cleanTo,
       amount_noid: formatMicroToNoid(liveRes.amount_micronoid || amountMicro),
@@ -447,11 +562,21 @@ function createHostDaemon(config, deps = {}) {
     if (out.ok) {
       notify({
         type: "spend_submitted",
-        vault_id: resolveVaultIdSync(),
+        vault_id: shard.vaultId,
         to: (_contractContext && _contractContext.counterparty) || out.to,
         amount_noid: out.amount_noid,
         remaining_budget_noid: out.remaining_budget_after_noid,
         memo: cleanMemo,
+      });
+    } else {
+      notify({
+        type: "blocked_attack",
+        vault_id: shard.vaultId,
+        block_code: out.block_code || "blocked",
+        tripwire_triggered: out.tripwire_triggered,
+        to: (_contractContext && _contractContext.counterparty) || out.to,
+        amount_noid: out.amount_noid,
+        detail: out.message || "Blocked during live execution",
       });
     }
     return out;
@@ -982,13 +1107,268 @@ function createHostDaemon(config, deps = {}) {
     };
   }
 
+  /**
+   * A2A Earn (C-2 + M-2 Hardened):
+   * - Syncs live RPC state when available so `vault_deposit_address` is NEVER a stale spent opening!
+   * - Refuses closed vaults and warns when a rotation (`busy`) is in flight.
+   * - Binds A2A escrow/subscription payee custody to COLD `recovery_key` (NEVER ephemeral hot
+   *   `spending_key` wiped by Master Panic) so earned NOID can never be burned!
+   */
+  async function walletReceiveAddress({ amount_noid = null, memo = "", escrow_blocks = null } = {}) {
+    const hasRpc = Boolean(config.rpcFile || (config.rpcUrls && config.rpcUrls.length > 0));
+    const status = await runCli(
+      config.cliPath,
+      hasRpc ? ["status", "--vault", config.vaultPath, ...rpcFlags()] : ["status", "--vault", config.vaultPath]
+    );
+    if (status.closed) {
+      throw new Error("Vault is permanently closed; cannot generate receive address.");
+    }
+    const depositAddr = status.current_root_address;
+    // C-2: Direct A2A escrow/subscription earnings to cold recovery_key (survives Master Panic!).
+    const payeeAddr = status.recovery_key;
+    let invoice_uri = null;
+    if (amount_noid !== null && amount_noid !== undefined && String(amount_noid).trim() !== "") {
+      invoice_uri = buildNo1dPayInvoice({
+        to: escrow_blocks ? payeeAddr : depositAddr,
+        amount_noid,
+        memo,
+        escrow_blocks,
+      });
+    }
+    return {
+      ok: true,
+      vault_id: status.vault_id,
+      vault_deposit_address: depositAddr,
+      agent_payee_address: payeeAddr,
+      busy: Boolean(status.busy),
+      busy_warning: status.busy
+        ? "Vault UTXO is currently confirming 18-block finality; wait for finality before sharing vault_deposit_address."
+        : null,
+      invoice_uri,
+      note: "Direct payments go to vault_deposit_address (L1-guarded); A2A escrow/subscription earnings settle directly to cold recovery_key (immune to Master Panic).",
+    };
+  }
+
+  /**
+   * A2A Earn: Claim L1 `refundable_payment` escrow earnings.
+   * C-2: Cold-custodied escrows (`payee_address === recovery_key`) alert the owner for 1-click cold claim
+   * so earnings are never burned by Master Panic; explicit hot-payee escrows still claim autonomously.
+   */
+  async function walletEscrowClaim({ escrow_id }) {
+    const id = safeContractId(escrow_id);
+    const status = await runCli(config.cliPath, ["status", "--vault", config.vaultPath, ...rpcFlags()]);
+    if (status.frozen) {
+      notify({
+        type: "blocked_attack",
+        vault_id: status.vault_id,
+        block_code: "blocked_frozen",
+        detail: `Blocked wallet_escrow_claim(${id}) while vault is frozen.`,
+      });
+      return {
+        ok: false,
+        escrow_id: id,
+        status: "blocked_policy",
+        block_code: "blocked_frozen",
+        message: "Vault is currently frozen by operator.",
+      };
+    }
+    const escrowPath = path.join(contractsRoot(status.vault_id), `${id}.escrow.json`);
+    if (!fs.existsSync(escrowPath)) {
+      throw new Error(`Unknown escrow_id: ${id}`);
+    }
+    const escStatus = await runCli(config.cliPath, [
+      "escrow",
+      "status",
+      "--escrow",
+      escrowPath,
+      ...rpcFlags(),
+    ]);
+    if (escStatus.payee_address === status.recovery_key) {
+      notify({
+        type: "earnings_ready",
+        vault_id: status.vault_id,
+        contract_type: "escrow",
+        contract_id: id,
+        amount_noid: formatMicroToNoid(escStatus.balance_micronoid),
+        recovery_recipient: escStatus.payee_address,
+      });
+      return {
+        ok: true,
+        escrow_id: id,
+        status: "cold_claim_ready",
+        cold_recovery_required: true,
+        recovery_recipient: escStatus.payee_address,
+        balance_noid: formatMicroToNoid(escStatus.balance_micronoid),
+        message:
+          "Escrow earnings are protected under cold recovery custody (immune to Master Panic). Human owner alerted to claim directly to cold storage.",
+      };
+    }
+    if (escStatus.payee_address !== status.spending_key) {
+      throw new Error("Escrow payee_address does not match this agent's custody keys");
+    }
+    if (!config.spendingWalletPath || !config.passphraseFile) {
+      throw new Error("Host signing key not configured");
+    }
+    const rep = await runCli(config.cliPath, [
+      "escrow",
+      "claim",
+      "--escrow",
+      escrowPath,
+      "--wallet",
+      config.spendingWalletPath,
+      "--passphrase-file",
+      config.passphraseFile,
+      ...rpcFlags(),
+    ]);
+    return {
+      ok: Boolean(rep.ok),
+      escrow_id: id,
+      status: rep.status,
+      txid: rep.txid || null,
+      claimed_noid: formatMicroToNoid(rep.amount_micronoid || 0),
+      fee_noid: formatMicroToNoid(rep.fee_micronoid || 0),
+      message: sanitizeForLlm(rep.message || ""),
+    };
+  }
+
+  /**
+   * A2A Earn: Collect ONE exact fixed cycle payout from an L1 `recurring_payment` subscription.
+   */
+  async function walletSubscriptionPull({ sub_id }) {
+    const id = safeContractId(sub_id);
+    const status = await runCli(config.cliPath, ["status", "--vault", config.vaultPath, ...rpcFlags()]);
+    if (status.frozen) {
+      notify({
+        type: "blocked_attack",
+        vault_id: status.vault_id,
+        block_code: "blocked_frozen",
+        detail: `Blocked wallet_subscription_pull(${id}) while vault is frozen.`,
+      });
+      return {
+        ok: false,
+        sub_id: id,
+        status: "blocked_policy",
+        block_code: "blocked_frozen",
+        message: "Vault is currently frozen by operator.",
+      };
+    }
+    const subPath = path.join(contractsRoot(status.vault_id), `${id}.sub.json`);
+    if (!fs.existsSync(subPath)) {
+      throw new Error(`Unknown sub_id: ${id}`);
+    }
+    const subStatus = await runCli(config.cliPath, [
+      "sub",
+      "status",
+      "--sub",
+      subPath,
+      ...rpcFlags(),
+    ]);
+    if (subStatus.provider_address === status.recovery_key) {
+      notify({
+        type: "earnings_ready",
+        vault_id: status.vault_id,
+        contract_type: "subscription",
+        contract_id: id,
+        amount_noid: formatMicroToNoid(subStatus.payment_micronoid),
+        recovery_recipient: subStatus.provider_address,
+      });
+      return {
+        ok: true,
+        sub_id: id,
+        status: "cold_claim_ready",
+        cold_recovery_required: true,
+        recovery_recipient: subStatus.provider_address,
+        payment_noid: formatMicroToNoid(subStatus.payment_micronoid),
+        message:
+          "Subscription earnings are protected under cold recovery custody (immune to Master Panic). Human owner alerted to pull cycle payout directly to cold storage.",
+      };
+    }
+    if (subStatus.provider_address !== status.spending_key) {
+      throw new Error("Subscription provider_address does not match this agent's custody keys");
+    }
+    if (!config.spendingWalletPath || !config.passphraseFile) {
+      throw new Error("Host signing key not configured");
+    }
+    const rep = await runCli(config.cliPath, [
+      "sub",
+      "pull",
+      "--sub",
+      subPath,
+      "--wallet",
+      config.spendingWalletPath,
+      "--passphrase-file",
+      config.passphraseFile,
+      ...rpcFlags(),
+    ]);
+    return {
+      ok: Boolean(rep.ok),
+      sub_id: id,
+      status: rep.status,
+      txid: rep.txid || null,
+      pulled_noid: formatMicroToNoid(rep.amount_micronoid || 0),
+      fee_noid: formatMicroToNoid(rep.fee_micronoid || 0),
+      message: sanitizeForLlm(rep.message || ""),
+    };
+  }
+
+  /**
+   * Parano1d Native x402 Invoice Settlement (`no1dpay:` URI or structured invoice object).
+   * M-1: Supports optional `max_total_noid` cap to prevent 52x subscription amplification!
+   */
+  async function walletPayInvoice({ invoice, max_total_noid = null }) {
+    const plan = parseNo1dPayInvoice(invoice);
+    if (max_total_noid !== null && max_total_noid !== undefined && String(max_total_noid).trim() !== "") {
+      const capMicro = BigInt(parseNoidToMicro(max_total_noid));
+      if (BigInt(plan.total_micronoid) > capMicro) {
+        return {
+          ok: false,
+          status: "blocked_policy",
+          block_code: "blocked_invoice_total_cap",
+          invoice_mode: plan.mode,
+          total_required_noid: formatMicroToNoid(plan.total_micronoid),
+          max_total_noid: formatMicroToNoid(capMicro),
+          message: `Invoice total (${formatMicroToNoid(plan.total_micronoid)} NOID) exceeds caller max_total_noid (${formatMicroToNoid(capMicro)} NOID).`,
+        };
+      }
+    }
+    if (plan.mode === "escrow") {
+      const res = await walletEscrowCreate({
+        payee: plan.to,
+        amount_noid: plan.amount_noid,
+        expiry_blocks: plan.escrow_blocks,
+        memo: plan.memo,
+      });
+      return { ...res, invoice_mode: "escrow" };
+    }
+    if (plan.mode === "subscribe") {
+      const res = await walletSubscribe({
+        provider: plan.to,
+        payment_noid: plan.amount_noid,
+        period_blocks: plan.period_blocks,
+        periods: plan.periods,
+        label: plan.memo,
+      });
+      return { ...res, invoice_mode: "subscribe" };
+    }
+    const res = await walletPay({
+      to: plan.to,
+      amount_noid: plan.amount_noid,
+      memo: plan.memo,
+    });
+    return { ...res, invoice_mode: "pay" };
+  }
+
   return {
     walletBalance,
     walletPay,
+    walletPayInvoice,
+    walletReceiveAddress,
     walletReceipts,
     walletEscrowCreate,
+    walletEscrowClaim,
     walletEscrowRefund,
     walletSubscribe,
+    walletSubscriptionPull,
     walletSubscriptionCancel,
     walletContracts,
     doctor,

@@ -9,23 +9,32 @@
 const { execFile } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+
+function requireMcpLib(name) {
+  try {
+    return require(`../mcp-lib/${name}`);
+  } catch {
+    return require(`../../mcp/lib/${name}`);
+  }
+}
 
 const {
   parseNoidToMicro,
   parseNoidToMicroAllowZero,
   formatMicroToNoid,
   formatApproxBlocksTime,
-} = require("../../mcp/lib/amount");
-const { validateRpcEndpoints } = require("../../mcp/lib/remote");
-const { listPendingTickets, decideApprovalTicket } = require("../../mcp/lib/approval-bridge");
-const { generateClientSnippets } = require("../../mcp/lib/config-snippets");
+} = requireMcpLib("amount");
+const { validateRpcEndpoints } = requireMcpLib("remote");
+const { listPendingTickets, decideApprovalTicket } = requireMcpLib("approval-bridge");
+const { generateClientSnippets } = requireMcpLib("config-snippets");
 const {
   readAlertsConfig,
   saveAlertsConfig,
   redactAlertsConfig,
   createAlertClient,
-} = require("../../mcp/lib/alerts");
+} = requireMcpLib("alerts");
 const winacl = require("./winacl");
 
 const PARANO1D_BLOCK_TIME_SEC = 30;
@@ -253,10 +262,30 @@ function createDesktopBridge({
     const hotPassPath = hotPassFileFor(active);
     const autoBakPassPath = autoBackupPassFileFor(active);
 
+    // C-1: Auto-Sharding pool is strictly opt-in (`settings.autoShardPoolIds`); never silently grant
+    // one low-limit bot autonomous access to unrelated vaults in `vaultsDir`!
+    const poolIds = Array.isArray(settings.autoShardPoolIds)
+      ? Array.from(new Set([active, ...settings.autoShardPoolIds.filter((id) => ids.includes(id))]))
+      : [active];
+
     const hostCfg = {
       cliPath: path.resolve(cliPath),
+      vaultId: active,
       vaultPath: vaultFile(active),
-      shardPaths: ids.map((id) => vaultFile(id)),
+      shardPaths: poolIds.map((id) => vaultFile(id)),
+      shardConfigs: poolIds.map((id) => {
+        const hp = hotPassFileFor(id);
+        const abp = autoBackupPassFileFor(id);
+        const sw = spendingWalletFile(id);
+        return {
+          vaultId: id,
+          vaultPath: vaultFile(id),
+          spendingWalletPath: fs.existsSync(sw) ? sw : null,
+          passphraseFile: fs.existsSync(hp) ? hp : null,
+          backupPath: backupFile(id),
+          backupPassphraseFile: fs.existsSync(abp) ? abp : null,
+        };
+      }),
       spendingWalletPath: fs.existsSync(spendingWalletFile(active)) ? spendingWalletFile(active) : null,
       passphraseFile: fs.existsSync(hotPassPath) ? hotPassPath : null,
       rpcUrls: settings.rpcUrls || [],
@@ -510,6 +539,15 @@ function createDesktopBridge({
       settings,
       status: {
         ...status,
+        policy: status.policy
+          ? {
+              ...status.policy,
+              approval_threshold_noid:
+                status.policy.approval_threshold_micronoid != null
+                  ? formatMicroToNoid(status.policy.approval_threshold_micronoid)
+                  : "",
+            }
+          : status.policy,
         pending_tx: pendingTxFormatted,
         balance_noid: formatMicroToNoid(status.balance_micronoid),
         remaining_budget_noid: formatMicroToNoid(status.remaining_budget_micronoid),
@@ -529,9 +567,17 @@ function createDesktopBridge({
       })),
       pendingApprovals: listPendingTickets(approvalsDir),
       mcpSnippets: snippets,
+      hotSessionArmed: fs.existsSync(hotPassFileFor(activeId)),
+      hasLocalRecoveryWallet: fs.existsSync(recoveryWalletFile(activeId)),
       backupExists: fs.existsSync(backupFile(activeId)),
       backupPath: backupFile(activeId),
-      shardPool,
+      shardPool: shardPool
+        ? {
+            ...shardPool,
+            total_balance_noid: formatMicroToNoid(shardPool.total_balance_micronoid),
+            total_available_budget_noid: formatMicroToNoid(shardPool.total_available_budget_micronoid),
+          }
+        : null,
       bunkers: await listBunkers(settings),
       contracts: await listContracts(settings, activeId),
       alerts: (() => {
@@ -1048,7 +1094,14 @@ function createDesktopBridge({
     };
   }
 
+  function assertNonEmptyPassphrase(passphrase, label = "Cold recovery passphrase") {
+    if (typeof passphrase !== "string" || passphrase.trim().length === 0) {
+      throw new Error(`${label} is required.`);
+    }
+  }
+
   async function executeRecovery(vaultId, recoveryPassphrase) {
+    assertNonEmptyPassphrase(recoveryPassphrase);
     const vPath = vaultFile(vaultId);
     const recWallet = recoveryWalletFile(vaultId);
     if (!fs.existsSync(recWallet)) {
@@ -1095,6 +1148,285 @@ function createDesktopBridge({
     return decideApprovalTicket(approvalsDir, ticketId, Boolean(approve));
   }
 
+  async function executeEscrowColdRefund(vaultId, escrowId, recoveryPassphrase) {
+    assertNonEmptyPassphrase(recoveryPassphrase);
+    const safeVault = validateVaultId(vaultId);
+    const safeEsc = validateVaultId(escrowId);
+    const recWallet = recoveryWalletFile(safeVault);
+    if (!fs.existsSync(recWallet)) {
+      throw new Error("Cold recovery wallet is stored externally; sign escrow refund from your external cold wallet.");
+    }
+    const fp = path.join(contractsDirFor(safeVault), `${safeEsc}.escrow.json`);
+    if (!fs.existsSync(fp)) {
+      throw new Error(`Escrow ${safeEsc} not found`);
+    }
+    const settings = loadSettings();
+    const rpcArgs =
+      settings.rpcUrls && settings.rpcUrls.length > 0
+        ? ["--noid-rpc-file", ensureRpcFile(settings)]
+        : [];
+    return runCli(
+      cliPath,
+      ["escrow", "refund", "--escrow", fp, "--wallet", recWallet, "--passphrase-stdin", ...rpcArgs],
+      { stdinText: `${recoveryPassphrase}\n` }
+    );
+  }
+
+  async function executeSubscriptionColdCancel(vaultId, subId, recoveryPassphrase) {
+    assertNonEmptyPassphrase(recoveryPassphrase);
+    const safeVault = validateVaultId(vaultId);
+    const safeSub = validateVaultId(subId);
+    const recWallet = recoveryWalletFile(safeVault);
+    if (!fs.existsSync(recWallet)) {
+      throw new Error("Cold recovery wallet is stored externally; sign subscription cancel from your external cold wallet.");
+    }
+    const fp = path.join(contractsDirFor(safeVault), `${safeSub}.sub.json`);
+    if (!fs.existsSync(fp)) {
+      throw new Error(`Subscription ${safeSub} not found`);
+    }
+    const settings = loadSettings();
+    const rpcArgs =
+      settings.rpcUrls && settings.rpcUrls.length > 0
+        ? ["--noid-rpc-file", ensureRpcFile(settings)]
+        : [];
+    return runCli(
+      cliPath,
+      ["sub", "cancel", "--sub", fp, "--wallet", recWallet, "--passphrase-stdin", ...rpcArgs],
+      { stdinText: `${recoveryPassphrase}\n` }
+    );
+  }
+
+  /**
+   * H-5: Match bunker.owner_address directly against local `*.recovery.wallet.json` files
+   * instead of assuming the active vault owns this global bunker.
+   */
+  function findLocalRecoveryWalletForAddress(targetAddress) {
+    initDirs();
+    for (const name of fs.readdirSync(walletsDir)) {
+      if (!name.endsWith(".recovery.wallet.json")) continue;
+      const fp = path.join(walletsDir, name);
+      try {
+        const fd = fs.openSync(fp, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+        try {
+          const st = fs.fstatSync(fd);
+          if (!st.isFile() || st.size > 65_536) continue;
+          const buf = Buffer.alloc(st.size);
+          let off = 0;
+          while (off < st.size) {
+            const n = fs.readSync(fd, buf, off, st.size - off, off);
+            if (n <= 0) break;
+            off += n;
+          }
+          const w = JSON.parse(buf.slice(0, off).toString("utf8"));
+          if (w && w.address === targetAddress) return fp;
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {
+        // skip unreadable wallet
+      }
+    }
+    return null;
+  }
+
+  async function executeBunkerUnlock(bunkerId, ownerPassphrase) {
+    assertNonEmptyPassphrase(ownerPassphrase, "Cold owner passphrase");
+    const safeBunker = validateVaultId(bunkerId);
+    const bp = bunkerFile(safeBunker);
+    if (!fs.existsSync(bp)) {
+      throw new Error(`Paranoid Bunker ${safeBunker} not found`);
+    }
+    const bunkerStatus = await runCli(cliPath, ["bunker", "status", "--bunker", bp]);
+    const recWallet = findLocalRecoveryWalletForAddress(bunkerStatus.owner_address);
+    if (!recWallet) {
+      throw new Error(
+        `No local recovery wallet matches bunker owner address ${bunkerStatus.owner_address}; unlock from your external cold wallet.`
+      );
+    }
+    const settings = loadSettings();
+    const rpcArgs =
+      settings.rpcUrls && settings.rpcUrls.length > 0
+        ? ["--noid-rpc-file", ensureRpcFile(settings)]
+        : [];
+    return runCli(
+      cliPath,
+      ["bunker", "unlock", "--bunker", bp, "--wallet", recWallet, "--passphrase-stdin", ...rpcArgs],
+      { stdinText: `${ownerPassphrase}\n` }
+    );
+  }
+
+  async function simulateAttack(vaultId, triggerTripwire = false) {
+    const safeVault = validateVaultId(vaultId);
+    const args = ["simulate-attack", "--vault", vaultFile(safeVault)];
+    if (triggerTripwire) args.push("--trigger-tripwire");
+    const rep = await runCli(cliPath, args);
+    try {
+      const client = createAlertClient(alertsConfigPath);
+      await client.sendAlert({
+        type: "blocked_attack",
+        simulated: true,
+        vault_id: safeVault,
+        block_code: rep.block_code,
+        tripwire_triggered: Boolean(rep.tripwire_triggered),
+        amount_noid: formatMicroToNoid(rep.attempted_micronoid),
+        detail: rep.detail,
+      });
+    } catch {
+      // non-fatal alert
+    }
+    return {
+      ...rep,
+      attempted_noid: formatMicroToNoid(rep.attempted_micronoid),
+    };
+  }
+
+  /**
+   * Safe Atomic 1-Click MCP Auto-Installer (Claude Desktop & Cursor — H-4 Hardened):
+   * - Strictly allowlists clientKey ("claudeDesktop" | "cursor")
+   * - Fails closed if no vault exists yet (`!syncMcpHostConfig()`)
+   * - Reads target via single O_NOFOLLOW fd + fstatSync (zero symlink TOCTOU)
+   * - Strips prototype-pollution keys, preserves all other MCP servers, saves timestamped .bak
+   * - Writes atomically WITHOUT mutating third-party parent directory ACLs/permissions!
+   */
+  function resolveMcpClientConfigPath(clientKey) {
+    const home = os.homedir();
+    if (clientKey === "claudeDesktop") {
+      if (process.platform === "darwin") {
+        return path.join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json");
+      }
+      if (process.platform === "win32") {
+        return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json");
+      }
+      return path.join(home, ".config", "Claude", "claude_desktop_config.json");
+    }
+    if (clientKey === "cursor") {
+      return path.join(home, ".cursor", "mcp.json");
+    }
+    throw new Error("1-click auto-install supports only Claude Desktop and Cursor");
+  }
+
+  function writeAtomicThirdPartyJson(filePath, text) {
+    const tmp = `${filePath}.tmp-${crypto.randomBytes(8).toString("hex")}`;
+    const data = Buffer.from(text, "utf8");
+    const flags =
+      fs.constants.O_WRONLY |
+      fs.constants.O_CREAT |
+      fs.constants.O_EXCL |
+      (fs.constants.O_NOFOLLOW || 0);
+    const fd = fs.openSync(tmp, flags, 0o600);
+    try {
+      fs.writeSync(fd, data, 0, data.length);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, filePath);
+  }
+
+  function stripProtoKeys(obj) {
+    const clean = {};
+    for (const k of Object.keys(obj)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      clean[k] = obj[k];
+    }
+    return clean;
+  }
+
+  function installMcpClient(clientKey, targetPathOverride = null) {
+    if (clientKey !== "claudeDesktop" && clientKey !== "cursor") {
+      throw new Error("Unsupported MCP client for auto-install (use Claude Desktop or Cursor)");
+    }
+    const hostCfg = syncMcpHostConfig();
+    if (!hostCfg) {
+      throw new Error("Create or restore a vault before installing MCP client configuration.");
+    }
+    const targetPath = targetPathOverride ? path.resolve(targetPathOverride) : resolveMcpClientConfigPath(clientKey);
+    const parentDir = path.dirname(targetPath);
+    fs.mkdirSync(parentDir, { recursive: true });
+    if (process.platform !== "win32") {
+      const dst = fs.lstatSync(parentDir);
+      if (dst.isSymbolicLink() || !dst.isDirectory()) {
+        throw new Error("Refusing symlink parent directory for MCP config");
+      }
+    }
+
+    let existingObj = {};
+    let backupPath = null;
+    let rawText = null;
+    try {
+      const fd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      try {
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) {
+          throw new Error("Refusing non-regular MCP config file");
+        }
+        if (st.size > 1_048_576) {
+          throw new Error("Existing MCP config exceeds 1 MiB safety limit");
+        }
+        if (process.platform !== "win32") {
+          if (st.nlink > 1) throw new Error("Refusing hardlinked MCP config file");
+          if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+            throw new Error("Refusing MCP config file owned by another user");
+          }
+        }
+        const buf = Buffer.alloc(st.size);
+        let off = 0;
+        while (off < st.size) {
+          const n = fs.readSync(fd, buf, off, st.size - off, off);
+          if (n <= 0) break;
+          off += n;
+        }
+        rawText = buf.slice(0, off).toString("utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (e) {
+      if (e && e.code === "ENOENT") {
+        rawText = null;
+      } else if (e && e.code === "ELOOP") {
+        throw new Error("Refusing symlink MCP config file");
+      } else {
+        throw e;
+      }
+    }
+
+    if (rawText !== null) {
+      if (rawText.trim().length > 0) {
+        let parsed;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          throw new Error("Existing MCP config contains invalid JSON; refusing to overwrite (use Copy JSON instead).");
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Existing MCP config root must be a JSON object");
+        }
+        existingObj = stripProtoKeys(parsed);
+      }
+      backupPath = `${targetPath}.bak-${Date.now()}`;
+      writeAtomicThirdPartyJson(backupPath, rawText);
+    }
+
+    const snippets = generateClientSnippets({
+      serverPath: mcpServerPath,
+      configPath: mcpHostConfigPath,
+    });
+    const entry = JSON.parse(snippets.claudeDesktop.json).mcpServers["noid-ai-wallet"];
+    const nextServers =
+      existingObj.mcpServers && typeof existingObj.mcpServers === "object" && !Array.isArray(existingObj.mcpServers)
+        ? stripProtoKeys(existingObj.mcpServers)
+        : {};
+    nextServers["noid-ai-wallet"] = entry;
+    const merged = { ...existingObj, mcpServers: nextServers };
+    writeAtomicThirdPartyJson(targetPath, `${JSON.stringify(merged, null, 2)}\n`);
+    return {
+      ok: true,
+      client: clientKey,
+      configPath: targetPath,
+      backupPath,
+    };
+  }
+
   return {
     paths: { rootDir, vaultsDir, bunkersDir, contractsDir, walletsDir, backupsDir, approvalsDir, rpcFilePath, alertsConfigPath, mcpHostConfigPath },
     loadSettings,
@@ -1107,6 +1439,12 @@ function createDesktopBridge({
     updatePolicy,
     previewRecovery,
     executeRecovery,
+    executeEscrowColdRefund,
+    executeSubscriptionColdCancel,
+    executeBunkerUnlock,
+    simulateAttack,
+    resolveMcpClientConfigPath,
+    installMcpClient,
     exportBackup,
     restoreFromBackup,
     decideApproval,

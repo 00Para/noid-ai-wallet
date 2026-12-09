@@ -906,4 +906,39 @@ fn escrow_and_subscription_full_lifecycle_v0_2() {
         &prov_wf.address,
     )
     .is_err());
+
+    // 4. H-2 check: simulate_attack on an unfrozen vault genuinely exercises L1 cap, allowlist & Tripwire!
+    let sim_vault = dir.path().join("sim-agent.vault.json");
+    create_vault(&CreateVaultRequest {
+        vault_path: sim_vault.clone(),
+        vault_id: "sim-agent".into(),
+        label: "Sim Agent".into(),
+        spending_key: payer_wf.address.clone(),
+        recovery_key: prov_wf.address.clone(),
+        payout_recipient: None,
+        start_height: 300_000,
+        period_blocks: 2880,
+        budget_micronoid: 50_000_000,
+        max_payout_micronoid: 50_000_000,
+        min_retained_micronoid: 10_000_000,
+        recover_at: 386_400,
+        max_fee_micronoid: MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY,
+        allow_low_occupancy_fee: false,
+        backup_out: None,
+        backup_passphrase: None,
+        kdf_params: KdfParams::fast_for_tests(),
+    })
+    .unwrap();
+    let sim_cap = noid_vault_cli::engine::simulate_attack(&sim_vault, None, false).unwrap();
+    assert!(sim_cap.blocked);
+    assert_eq!(sim_cap.block_code, "blocked_l1_budget");
+    assert!(!sim_cap.tripwire_triggered);
+
+    // Trigger Tripwire on unfrozen vault -> actually freezes vault!
+    let sim_trip = noid_vault_cli::engine::simulate_attack(&sim_vault, None, true).unwrap();
+    assert!(sim_trip.blocked);
+    assert_eq!(sim_trip.block_code, "blocked_l1_budget");
+    assert!(sim_trip.tripwire_triggered);
+    let after_trip = noid_vault_cli::engine::offline_vault_status(&sim_vault).unwrap();
+    assert!(after_trip.frozen);
 }

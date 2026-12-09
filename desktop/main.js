@@ -99,7 +99,9 @@ function registerStaticProtocol(ses) {
       if (parsed.hostname !== "app") {
         return new Response("Forbidden", { status: 403 });
       }
-      const entry = STATIC_ALLOWLIST[parsed.pathname];
+      const entry = Object.prototype.hasOwnProperty.call(STATIC_ALLOWLIST, parsed.pathname)
+        ? STATIC_ALLOWLIST[parsed.pathname]
+        : null;
       if (!entry) {
         return new Response("Not Found", { status: 404 });
       }
@@ -280,6 +282,34 @@ if (process.argv.includes("--self-test")) {
     ipcMain.handle("wallet:test-alert", (e) => {
       assertMainSender(e);
       return bridge.sendTestAlert();
+    });
+    ipcMain.handle("wallet:escrow-cold-refund", (e, arg) => {
+      assertMainSender(e);
+      const { vaultId, escrowId, passphrase } = safeObj(arg);
+      return bridge.executeEscrowColdRefund(validId(vaultId), validId(escrowId), String(passphrase || ""));
+    });
+    ipcMain.handle("wallet:sub-cold-cancel", (e, arg) => {
+      assertMainSender(e);
+      const { vaultId, subId, passphrase } = safeObj(arg);
+      return bridge.executeSubscriptionColdCancel(validId(vaultId), validId(subId), String(passphrase || ""));
+    });
+    ipcMain.handle("wallet:bunker-unlock", (e, arg) => {
+      assertMainSender(e);
+      const { bunkerId, vaultId, passphrase } = safeObj(arg);
+      return bridge.executeBunkerUnlock(validId(bunkerId), String(passphrase || ""), vaultId ? validId(vaultId) : null);
+    });
+    ipcMain.handle("wallet:simulate-attack", (e, arg) => {
+      assertMainSender(e);
+      const { vaultId, triggerTripwire } = safeObj(arg);
+      return bridge.simulateAttack(validId(vaultId), Boolean(triggerTripwire));
+    });
+    ipcMain.handle("wallet:install-mcp", (e, clientKey) => {
+      assertMainSender(e);
+      const k = String(clientKey || "");
+      if (k !== "claudeDesktop" && k !== "cursor") {
+        throw new Error("Unsupported MCP client");
+      }
+      return bridge.installMcpClient(k);
     });
 
     // Background Telegram 1-tap /freeze & /approve polling (every 6s when alerts enabled; non-fatal).

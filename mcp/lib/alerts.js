@@ -311,7 +311,7 @@ function formatAlertText(event) {
     case "spend_submitted":
       return `NOID AI Wallet [${v}]\nPaid ${event.amount_noid} NOID -> ${event.to}\nRemaining period budget: ${event.remaining_budget_noid || "?"} NOID${event.memo ? `\nMemo: ${event.memo}` : ""}`;
     case "blocked_attack":
-      return `ALERT [${v}]${event.tripwire_triggered ? " — AUTO-FROZEN BY TRIPWIRE" : ""}\nBlocked ${event.amount_noid || "?"} NOID attempt (${event.block_code || "policy"})\n${event.detail || ""}`;
+      return `${event.simulated ? "[SIMULATION] " : ""}ALERT [${v}]${event.tripwire_triggered ? " — AUTO-FROZEN BY TRIPWIRE" : ""}\nBlocked ${event.amount_noid || "?"} NOID attempt (${event.block_code || "policy"})\n${event.detail || ""}`;
     case "approval_required": {
       const cLine = event.contract_type
         ? `\nContract: ${event.contract_type} (counterparty: ${event.counterparty || event.to}${event.lock_blocks ? `, lock: ${event.lock_blocks} blocks` : ""})`
@@ -326,6 +326,8 @@ function formatAlertText(event) {
       return `NOID AI Wallet [${v}]\nEscrow ${event.contract_id} expired and is ready for cold-key refund sweep -> ${event.recovery_recipient}`;
     case "sub_cancel_ready":
       return `NOID AI Wallet [${v}]\nSubscription ${event.contract_id} matured and is ready for cold-key cancel sweep -> ${event.recovery_recipient}`;
+    case "earnings_ready":
+      return `NOID AI Wallet [${v}]\nA2A earnings ready for cold-key claim (${event.contract_type} ${event.contract_id}: ${event.amount_noid || "?"} NOID -> ${event.recovery_recipient})`;
     case "master_panic":
       return `MASTER PANIC TRIGGERED\nFroze ${event.count || 0} vault(s) and wiped active hot signing sessions.`;
     default:

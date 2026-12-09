@@ -26,6 +26,7 @@ const {
   redactAlertsConfig,
   createAlertClient,
 } = require("../lib/alerts");
+const { parseNo1dPayInvoice, buildNo1dPayInvoice } = require("../lib/no1dpay");
 
 describe("exact decimal NOID <-> μNOID conversion", () => {
   it("converts exact decimals without float drift", () => {
@@ -73,6 +74,10 @@ describe("MCP protocol & Host Policy Daemon", () => {
         "wallet_subscribe",
         "wallet_subscription_cancel",
         "wallet_contracts",
+        "wallet_pay_invoice",
+        "wallet_receive_address",
+        "wallet_escrow_claim",
+        "wallet_subscription_pull",
       ]
     );
 
@@ -265,7 +270,7 @@ describe("MCP protocol & Host Policy Daemon", () => {
     });
     for (const k of ["claudeDesktop", "cursor", "antigravity", "openclaw"]) {
       const parsed = JSON.parse(snips[k].json);
-      assert.equal(parsed.mcpServers["noid-ai-wallet"].command, "node");
+      assert.ok(parsed.mcpServers["noid-ai-wallet"].command.endsWith("node"));
       assert.ok(!snips[k].json.includes("passphrase"));
       assert.ok(!snips[k].json.includes("secret"));
     }
@@ -365,5 +370,144 @@ describe("MCP protocol & Host Policy Daemon", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("parses and validates no1dpay: x402 invoices strictly and rejects malformed/conflicting URIs", () => {
+    const addr = "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567";
+    const direct = buildNo1dPayInvoice({ to: addr, amount_noid: "2.5", memo: "gpu-call-1" });
+    const p1 = parseNo1dPayInvoice(direct);
+    assert.equal(p1.mode, "pay");
+    assert.equal(p1.to, addr);
+    assert.equal(p1.amount_noid, "2.5");
+    assert.equal(p1.memo, "gpu-call-1");
+
+    const esc = buildNo1dPayInvoice({ to: addr, amount_noid: "15", escrow_blocks: 120, memo: "task-9" });
+    const p2 = parseNo1dPayInvoice(esc);
+    assert.equal(p2.mode, "escrow");
+    assert.equal(p2.escrow_blocks, 120);
+
+    const sub = buildNo1dPayInvoice({ to: addr, amount_noid: "5", sub_period: 2880, sub_cycles: 4, memo: "api" });
+    const p3 = parseNo1dPayInvoice(sub);
+    assert.equal(p3.mode, "subscribe");
+    assert.equal(p3.period_blocks, 2880);
+    assert.equal(p3.periods, 4);
+
+    // Rejects unknown params, duplicate params, authority smuggling, non-Parano1d HRP, bad % encoding, and conflicting escrow+sub
+    assert.throws(() => parseNo1dPayInvoice(`no1dpay://${addr}?amount=1`));
+    assert.throws(() => parseNo1dPayInvoice(`no1dpay:${addr}?amount=1&amount=2`));
+    assert.throws(() => parseNo1dPayInvoice(`no1dpay:${addr}?amount=1&evil=1`));
+    assert.throws(() => parseNo1dPayInvoice(`no1dpay:${addr}?amount=1&escrow_blocks=120&sub_period=2880&sub_cycles=2`));
+    assert.throws(() => parseNo1dPayInvoice(`no1dpay:${addr}?amount=1&memo=bad%00ctrl`));
+    assert.throws(() => parseNo1dPayInvoice(`no1dpay:${addr}?amount=1&memo=%ZZ`));
+    assert.throws(() => parseNo1dPayInvoice(`no1dpay:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=1`));
+    assert.throws(() => parseNo1dPayInvoice({ to: addr, amount: "1", extraEvil: true }));
+    assert.throws(() => parseNo1dPayInvoice({ to: addr, payee: addr, amount: "1" }));
+  });
+
+  it("auto-sharding routes parallel spends when primary shard is busy, but NEVER routes around a frozen primary shard", async () => {
+    const addr = "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567";
+    let primaryFrozen = false;
+    const usedVaults = [];
+
+    const daemon = createHostDaemon(
+      {
+        cliPath: "/fake/cli",
+        vaultId: "shard-1",
+        vaultPath: "/fake/shard-1.vault.json",
+        spendingWalletPath: "/fake/s1.wallet.json",
+        passphraseFile: "/fake/s1.pass",
+        rpcUrls: ["http://127.0.0.1:18545"],
+        shardConfigs: [
+          {
+            vaultId: "shard-1",
+            vaultPath: "/fake/shard-1.vault.json",
+            spendingWalletPath: "/fake/s1.wallet.json",
+            passphraseFile: "/fake/s1.pass",
+          },
+          {
+            vaultId: "shard-2",
+            vaultPath: "/fake/shard-2.vault.json",
+            spendingWalletPath: "/fake/s2.wallet.json",
+            passphraseFile: "/fake/s2.pass",
+          },
+        ],
+      },
+      {
+        runCli: async (_cli, args) => {
+          const vp = args[args.indexOf("--vault") + 1];
+          if (args[0] === "status") {
+            if (vp.includes("shard-1")) {
+              return {
+                ok: true,
+                vault_id: "shard-1",
+                busy: !primaryFrozen,
+                frozen: primaryFrozen,
+                closed: false,
+                remaining_budget_micronoid: 50_000_000,
+                spendable_above_reserve_micronoid: 100_000_000,
+                current_root_address: addr,
+                spending_key: addr,
+              };
+            }
+            return {
+              ok: true,
+              vault_id: "shard-2",
+              busy: false,
+              frozen: false,
+              closed: false,
+              remaining_budget_micronoid: 50_000_000,
+              spendable_above_reserve_micronoid: 100_000_000,
+              current_root_address: addr,
+              spending_key: addr,
+            };
+          }
+          if (args[0] === "pay") {
+            usedVaults.push(vp);
+            if (args.includes("--dry-run")) {
+              if (vp.includes("shard-1") && primaryFrozen) {
+                return { ok: false, status: "blocked_policy", block_code: "blocked_frozen", message: "Frozen" };
+              }
+              return { ok: true, status: "dry_run_ok" };
+            }
+            return {
+              ok: true,
+              status: "submitted",
+              txid: "bb".repeat(32),
+              to: addr,
+              amount_micronoid: 5_000_000,
+              fee_micronoid: 26_500,
+              remaining_budget_after_micronoid: 44_973_500,
+              balance_after_micronoid: 94_973_500,
+              next_reset_height: 302_880,
+            };
+          }
+          throw new Error(`unexpected ${args.join(" ")}`);
+        },
+      }
+    );
+
+    // 1. Primary is BUSY confirming finality -> seamlessly routes via shard-2!
+    const routed = await daemon.walletPayInvoice({
+      invoice: `no1dpay:${addr}?amount=5&memo=parallel-job`,
+      max_total_noid: "10",
+    });
+    assert.equal(routed.ok, true);
+    assert.equal(routed.vault_id, "shard-2");
+    assert.equal(routed.invoice_mode, "pay");
+
+    // 1b. M-1 check: 52x subscription invoice blocked by max_total_noid!
+    const ampBlocked = await daemon.walletPayInvoice({
+      invoice: `no1dpay:${addr}?amount=5&sub_period=2880&sub_cycles=52`,
+      max_total_noid: "25",
+    });
+    assert.equal(ampBlocked.ok, false);
+    assert.equal(ampBlocked.block_code, "blocked_invoice_total_cap");
+
+    // 2. Primary is FROZEN -> MUST NOT fail over to shard-2! Fails closed on shard-1!
+    primaryFrozen = true;
+    const blocked = await daemon.walletPay({ to: addr, amount_noid: "5", memo: "bypass-attempt" });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.block_code, "blocked_frozen");
+    assert.ok(usedVaults[usedVaults.length - 1].includes("shard-1"));
   });
 });

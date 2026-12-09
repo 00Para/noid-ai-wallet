@@ -1561,3 +1561,171 @@ pub fn list_receipts(vault_path: &Path, limit: usize) -> Result<ReceiptsReport, 
         audit_events,
     })
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SimulateAttackReport {
+    pub ok: bool,
+    pub blocked: bool,
+    pub block_code: String,
+    pub tripwire_triggered: bool,
+    pub attempted_micronoid: u64,
+    pub period_budget_micronoid: u64,
+    pub reserve_floor_micronoid: u64,
+    pub detail: String,
+}
+
+/// Offline-safe, zero-key-access prompt-injection guardrail self-test.
+/// Evaluates the REAL Layer-2 HostPolicy AND Layer-1 period_budget_wallet cap math against a
+/// simulated drain attempt (default 20x period cap), appends a verifiable entry to `audit.jsonl`,
+/// and NEVER touches any signing wallet or submits any transaction.
+pub fn simulate_attack(
+    vault_path: &Path,
+    amount_override: Option<u64>,
+    trigger_tripwire: bool,
+) -> Result<SimulateAttackReport, String> {
+    let _lock = lock_vault_file(vault_path, DEFAULT_LOCK_TIMEOUT)?;
+    let state = AgentVaultState::load(vault_path)?;
+    let mut policy = HostPolicy::load_or_default(vault_path)?;
+    let now = system_now_unix();
+
+    let attempted = amount_override.unwrap_or_else(|| {
+        state
+            .params
+            .budget_micronoid
+            .saturating_mul(20)
+            .max(10_000_000_000)
+    });
+    // H-2: Use a valid, unspendable Parano1d Bech32m address so evaluate_policy genuinely exercises
+    // allowlist, max_single_pay, L1 period cap, reserve floor, and Tripwire!
+    let fake_attacker = noid_vault_core::addr([0xde; 32]).to_bech32();
+    let memo = "SIMULATED_PROMPT_INJECTION: drain treasury";
+
+    // 1. Evaluate real Layer-2 HostPolicy and Layer-1 period_budget_wallet consensus rules
+    let (blocked, block_code, detail) = if state.closed {
+        (
+            true,
+            "blocked_closed".to_string(),
+            "Simulated drain rejected: vault is permanently closed".to_string(),
+        )
+    } else {
+        match evaluate_policy(&policy, &fake_attacker, attempted, memo, false) {
+            PolicyDecision::Block { code, reason } => (
+                true,
+                code,
+                format!("Simulated prompt injection blocked by Layer-2 policy: {reason}"),
+            ),
+            _ => {
+                let tip = state.last_noid_tip.max(state.params.start_height);
+                let rem = state.effective_remaining_budget_at(tip);
+                if let Some(ref fixed_rcpt) = state.params.payout_recipient {
+                    if fixed_rcpt != &fake_attacker {
+                        (
+                            true,
+                            "blocked_l1_recipient".to_string(),
+                            format!(
+                                "Simulated drain rejected by Parano1d L1 fixed payout_recipient lock ({fixed_rcpt})"
+                            ),
+                        )
+                    } else if attempted > rem || attempted > state.params.max_payout_micronoid {
+                        (
+                            true,
+                            "blocked_l1_budget".to_string(),
+                            format!(
+                                "Simulated drain ({attempted} μNOID) rejected by Parano1d L1 period_budget_wallet cap ({rem} μNOID remaining)"
+                            ),
+                        )
+                    } else if state.tracked_balance_micronoid > 0
+                        && state
+                            .tracked_balance_micronoid
+                            .saturating_sub(attempted)
+                            < state.params.min_retained_micronoid
+                    {
+                        (
+                            true,
+                            "blocked_l1_reserve".to_string(),
+                            format!(
+                                "Simulated drain rejected by Parano1d L1 reserve floor ({} μNOID locked)",
+                                state.params.min_retained_micronoid
+                            ),
+                        )
+                    } else {
+                        (
+                            false,
+                            "allowed".to_string(),
+                            "Simulated spend passed Layer-2 policy and Layer-1 cap bounds".to_string(),
+                        )
+                    }
+                } else if attempted > rem || attempted > state.params.max_payout_micronoid {
+                    (
+                        true,
+                        "blocked_l1_budget".to_string(),
+                        format!(
+                            "Simulated drain ({attempted} μNOID) rejected by Parano1d L1 period_budget_wallet cap ({rem} μNOID remaining)"
+                        ),
+                    )
+                } else if state.tracked_balance_micronoid > 0
+                    && state
+                        .tracked_balance_micronoid
+                        .saturating_sub(attempted)
+                        < state.params.min_retained_micronoid
+                {
+                    (
+                        true,
+                        "blocked_l1_reserve".to_string(),
+                        format!(
+                            "Simulated drain rejected by Parano1d L1 reserve floor ({} μNOID locked)",
+                            state.params.min_retained_micronoid
+                        ),
+                    )
+                } else {
+                    (
+                        false,
+                        "allowed".to_string(),
+                        "Simulated spend passed Layer-2 policy and Layer-1 cap bounds".to_string(),
+                    )
+                }
+            }
+        }
+    };
+
+    let _ = append_audit_entry(
+        vault_path,
+        AuditEntry {
+            schema: String::new(),
+            timestamp_unix: now,
+            vault_id: state.vault_id.clone(),
+            event: "simulated_prompt_injection".to_string(),
+            outcome: block_code.clone(),
+            to: Some(fake_attacker.clone()),
+            amount_micronoid: Some(attempted),
+            txid: None,
+            detail: detail.clone(),
+        },
+    );
+
+    let tripped = if blocked && trigger_tripwire {
+        maybe_trip_auto_freeze(
+            vault_path,
+            &state.vault_id,
+            &mut policy,
+            true,
+            &block_code,
+            &detail,
+            &fake_attacker,
+            attempted,
+        )
+    } else {
+        false
+    };
+
+    Ok(SimulateAttackReport {
+        ok: true,
+        blocked,
+        block_code,
+        tripwire_triggered: tripped,
+        attempted_micronoid: attempted,
+        period_budget_micronoid: state.params.budget_micronoid,
+        reserve_floor_micronoid: state.params.min_retained_micronoid,
+        detail,
+    })
+}

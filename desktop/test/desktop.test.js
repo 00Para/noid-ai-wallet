@@ -273,6 +273,43 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       const v2ExpRes = await bridge.exportBackup("demo-agent", v2Export, BACKUP_PASS);
       assert.ok(v2ExpRes.bundled_files.some((f) => f.endsWith(".escrow.json")));
       assert.ok(v2ExpRes.bundled_files.some((f) => f.endsWith(".sub.json")));
+
+      // v1.0: Live Prompt-Injection Attack Simulator (works offline, logs real audit event)
+      const sim = await bridge.simulateAttack("demo-agent", false);
+      assert.equal(sim.ok, true);
+      assert.equal(sim.blocked, true);
+      assert.ok(sim.block_code.startsWith("blocked_"));
+      const dashAfterSim = await bridge.getDashboardState("demo-agent");
+      assert.ok(dashAfterSim.auditEvents.some((e) => e.event === "simulated_prompt_injection"));
+      assert.equal(dashAfterSim.hotSessionArmed, false); // wiped earlier by Master Panic!
+      assert.ok(dashAfterSim.shardPool && dashAfterSim.shardPool.total_shards === 2);
+
+      // v1.0: Safe Atomic 1-Click MCP Auto-Installer (preserves existing servers, creates .bak, refuses corrupt JSON & symlinks)
+      // C-3 regression: resolveMcpClientConfigPath must work cleanly without ReferenceError
+      assert.ok(bridge.resolveMcpClientConfigPath("claudeDesktop").includes("claude_desktop_config.json"));
+      assert.ok(bridge.resolveMcpClientConfigPath("cursor").includes("mcp.json"));
+
+      const fakeClaudeCfg = path.join(tmpDir, "claude_desktop_config.json");
+      fs.writeFileSync(
+        fakeClaudeCfg,
+        JSON.stringify({ mcpServers: { existingTool: { command: "npx", args: ["foo"] } } }, null, 2)
+      );
+      const installed = bridge.installMcpClient("claudeDesktop", fakeClaudeCfg);
+      assert.equal(installed.ok, true);
+      assert.ok(installed.backupPath && fs.existsSync(installed.backupPath));
+      const merged = JSON.parse(fs.readFileSync(fakeClaudeCfg, "utf8"));
+      assert.ok(merged.mcpServers.existingTool, "must preserve user's existing MCP servers");
+      assert.ok(merged.mcpServers["noid-ai-wallet"].command.includes("node"));
+
+      // H-4 regression: Symlink refusal (O_NOFOLLOW)
+      const symTarget = path.join(tmpDir, "sym_mcp.json");
+      fs.symlinkSync(fakeClaudeCfg, symTarget);
+      assert.throws(() => bridge.installMcpClient("cursor", symTarget));
+
+      // Corrupt JSON refusal (fail closed — never wipes user's broken file!)
+      const badCfg = path.join(tmpDir, "bad_mcp.json");
+      fs.writeFileSync(badCfg, "{not valid json");
+      assert.throws(() => bridge.installMcpClient("cursor", badCfg));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -323,7 +360,7 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       assert.equal(boot.backup_verified, true);
       assert.ok(fs.existsSync(boot.backup_path));
       assert.ok(fs.existsSync(boot.mcp_config_path));
-      assert.ok(boot.mcp_server_entry.command === "node");
+      assert.ok(boot.mcp_server_entry.command.includes("node"));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

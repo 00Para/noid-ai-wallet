@@ -23,7 +23,7 @@ const { sanitizeForLlm } = require("./policy-daemon");
 const PROTOCOL_VERSION = "2024-11-05";
 const SERVER_INFO = Object.freeze({
   name: "noid-ai-wallet",
-  version: "0.2.0",
+  version: "1.0.0",
 });
 
 const TOOLS = Object.freeze([
@@ -186,6 +186,85 @@ const TOOLS = Object.freeze([
       additionalProperties: false,
     },
   },
+  {
+    name: "wallet_pay_invoice",
+    description:
+      "Parano1d native x402 invoice settlement: parse and pay a `no1dpay:` URI (direct spend, `escrow_blocks`, or `sub_period` + `sub_cycles` subscription) or structured invoice object under full vault guardrails.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        invoice: {
+          type: ["string", "object"],
+          description:
+            "Machine-readable `no1dpay:<addr>?amount=<noid>[&memo=...][&escrow_blocks=... | &sub_period=...&sub_cycles=...]` URI or structured invoice object.",
+        },
+        max_total_noid: {
+          type: ["string", "number"],
+          description:
+            "Optional safety cap on total NOID prefunded (especially recommended when accepting untrusted subscription invoices).",
+        },
+      },
+      required: ["invoice"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wallet_receive_address",
+    description:
+      "Get this agent's public Parano1d deposit address, A2A payee address (for earning via L1 escrows/subscriptions), and optional shareable `no1dpay:` invoice URI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amount_noid: {
+          type: ["string", "number"],
+          description: "Optional requested NOID amount to generate a shareable `no1dpay:` invoice URI.",
+        },
+        memo: {
+          type: "string",
+          description: "Optional short invoice memo (max 128 bytes).",
+        },
+        escrow_blocks: {
+          type: "integer",
+          minimum: 20,
+          maximum: 259200,
+          description: "Optional escrow expiry window in blocks for an escrow-backed invoice.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wallet_escrow_claim",
+    description:
+      "A2A Earn: autonomously claim funds from an L1 `refundable_payment` escrow where this agent is the payee before expiry_height.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        escrow_id: {
+          type: "string",
+          description: "The escrow_id of the L1 escrow paying this agent.",
+        },
+      },
+      required: ["escrow_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wallet_subscription_pull",
+    description:
+      "A2A Earn: autonomously collect one exact fixed cycle payout from an L1 `recurring_payment` subscription where this agent is the provider.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sub_id: {
+          type: "string",
+          description: "The sub_id of the L1 subscription paying this agent.",
+        },
+      },
+      required: ["sub_id"],
+      additionalProperties: false,
+    },
+  },
 ]);
 
 function createMcpHandler(daemon) {
@@ -251,6 +330,14 @@ function createMcpHandler(daemon) {
           data = await daemon.walletSubscriptionCancel(args);
         } else if (toolName === "wallet_contracts") {
           data = await daemon.walletContracts();
+        } else if (toolName === "wallet_pay_invoice") {
+          data = await daemon.walletPayInvoice(args);
+        } else if (toolName === "wallet_receive_address") {
+          data = await daemon.walletReceiveAddress(args);
+        } else if (toolName === "wallet_escrow_claim") {
+          data = await daemon.walletEscrowClaim(args);
+        } else if (toolName === "wallet_subscription_pull") {
+          data = await daemon.walletSubscriptionPull(args);
         } else {
           return {
             jsonrpc: "2.0",

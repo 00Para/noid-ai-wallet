@@ -1,6 +1,6 @@
-# NOID AI Wallet (`v0.2`)
+# NOID AI Wallet (`v1.0`)
 
-**The first post-quantum, consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian. Autonomous-ready.**
+**The first post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian. Autonomous-ready.**
 
 ## Why NOID AI Wallet
 
@@ -13,10 +13,14 @@ Connecting AI agents (Claude, Cursor, Antigravity, OpenClaw, or headless autonom
 - **Paranoid Mode:**
   - **Master Panic (0s Lockdown):** Freezes every shard and atomically zero-wipes active `.hot.pass` sessions while preserving all `.vault.json`, `.no1dbackup`, and Cold Recovery custody.
   - **Paranoid Bunker (`timelocked_vault`):** Consensus-enforced time-lock with zero early unlock — even by the owner — until `unlock_height`.
-- **v0.2 Autonomous L1 Contracts (Cold-Custodied Refunds & Auto-Backed-Up):**
-  - **AI Agent Escrow (`refundable_payment`):** Agents create & fund trustless escrows for untrusted vendors/APIs/other agents within their vault cap. Payee claims before expiry; expired escrows sweep directly back to the owner's cold `recovery_key`.
-  - **Consensus Subscriptions (`recurring_payment`):** Providers can pull ONLY the exact fixed rate once per `period_blocks` (L1 consensus rejects overcharging & double-billing). Automatic payer-side successor resync + cold-key cancellation sweep at `recover_at`.
+- **v1.0 Autonomous L1 Commerce & Protocols:**
+  - **Auto-Sharding Parallel Pool:** Opt-in shard pools let AI agents route around 18-block (~9 min) finality waits across ready shards with zero downtime while strictly preserving primary policy, cap, and fleet-wide freeze invariants.
+  - **Parano1d Native x402 (`no1dpay:`):** Standard machine-readable invoice URI (`no1dpay:<addr>?amount=<noid>[&escrow_blocks=... | &sub_period=...&sub_cycles=...]`) settled via `wallet_pay_invoice` with optional `max_total_noid` cap protection.
+  - **Agent-to-Agent (A2A) Commerce (`wallet_receive_address`, `wallet_escrow_claim`, `wallet_subscription_pull`):** AI agents can earn AND spend NOID via L1 escrows & subscriptions with cold recovery custody immune to Master Panic.
+  - **AI Agent Escrow (`refundable_payment`):** Agents create & fund trustless escrows within their vault cap. Expired escrows sweep directly back to cold `recovery_key`.
+  - **Consensus Subscriptions (`recurring_payment`):** Providers can pull ONLY the exact fixed rate once per `period_blocks`. Automatic payer-side successor resync + cold-key cancellation sweep at `recover_at`.
   - **Mobile / Telegram Instant Alerts & 1-Tap Freeze:** Strictly authenticated private-chat alerts (`TLS >= 1.2`, DNS-pinned SSRF protection) with `/freeze`, `/panic`, `/status`, `/approve`, and `/reject` (unfreezing ALWAYS requires the local Desktop host).
+  - **1-Click MCP Auto-Installer & Live Guardrail Simulator:** Safely installs into Claude Desktop / Cursor (with timestamped `.bak` backup, `O_NOFOLLOW`, zero symlink/JSON corruption risk) + live `Test Guardrail` prompt-injection simulator + built-in **No1d Swap** top-up funnel.
 - **Zero-Touch AI Self-Bootstrap (`mcp/setup.js`):** Any AI agent can self-provision a Parano1d L1 guarded wallet, verified `.no1dbackup`, and `mcp-host.json` in one command while keeping cold recovery custody strictly with the owner's external cold address.
 - **Silent Mandatory `.no1dbackup` Safety Net:** Every vault's 699-byte Parano1d contract opening, successor log, active escrow/subscription openings, policy, and verifiable receipts are automatically encrypted with **Argon2id + XChaCha20-Poly1305** and round-trip verified — solving Parano1d's 42-block pruning hazard silently.
 
@@ -24,8 +28,8 @@ Connecting AI agents (Claude, Cursor, Antigravity, OpenClaw, or headless autonom
 
 - `crates/noid-vault-core` — Parano1d L1 `period_budget_wallet`, `timelocked_vault`, `refundable_payment`, and `recurring_payment` compilers, canonical opening guards, payer successor derivation, and real `noid_gkr` V3/V4 prove/verify with volatile in-place secret zeroization.
 - `crates/noid-vault-cli` — Crash-safe vault & contract stores (`0600`, `O_NOFOLLOW`, `flock`), torn-tail-safe successor log, `.no1dbackup` archive engine (bundling vaults + contracts), host policy engine with cryptographic `--contract-file` allowlist verification, and local loopback / dual-HTTPS Parano1d RPC client.
-- `mcp/` — Zero-dependency drop-in stdio MCP server exposing 8 autonomous tools (`wallet_balance`, `wallet_pay`, `wallet_receipts`, `wallet_escrow_create`, `wallet_escrow_refund`, `wallet_subscribe`, `wallet_subscription_cancel`, `wallet_contracts`), headless bootstrap CLI (`mcp/setup.js`), Telegram/webhook alerts, human approval bridge, and 1-click configs for Claude Desktop, Cursor, Antigravity, and OpenClaw.
-- `desktop/` — Hardened consumer-grade Electron control UI (`no1d://app/`, `contextIsolation`, `sandbox`, strict CSP, zero `innerHTML`, guided 2-step onboarding, Escrow & Subs, Mobile Alerts, inline SVG deposit QR, printable 1-page Cold Recovery Sheet).
+- `mcp/` — Zero-dependency drop-in stdio MCP server exposing 12 autonomous tools (`wallet_balance`, `wallet_pay`, `wallet_pay_invoice`, `wallet_receive_address`, `wallet_receipts`, `wallet_escrow_create`, `wallet_escrow_claim`, `wallet_escrow_refund`, `wallet_subscribe`, `wallet_subscription_pull`, `wallet_subscription_cancel`, `wallet_contracts`), `no1dpay:` x402 invoice parser, headless bootstrap CLI (`mcp/setup.js`), Telegram/webhook alerts, human approval bridge, and 1-click configs for Claude Desktop, Cursor, Antigravity, and OpenClaw.
+- `desktop/` — Hardened T1 institutional Electron terminal UI (`no1d://app/`, self-hosted Space Grotesk / Inter / JetBrains Mono, `contextIsolation`, `sandbox`, strict CSP, zero `innerHTML`, split-pane Vault Provisioner, 4-cell telemetry strip, expandable L1 receipt proof drawers, 1-click Cold Refund/Cancel/Unlock, 1-click MCP Auto-Installer, No1d Swap top-up funnel, and standalone macOS `.dmg` `electron-builder` config with strict Hardened Runtime entitlements).
 
 ## Zero-Touch AI Agent Self-Setup
 

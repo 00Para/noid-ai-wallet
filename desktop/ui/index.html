@@ -25,10 +25,10 @@
 
     <div class="topbar-controls">
       <select id="vault-select" class="compact-select hidden" aria-label="Select Agent Vault"></select>
-      <div class="ticker-pill" id="node-pill">
+      <button type="button" class="ticker-pill" id="btn-node-pill" title="Configure Parano1d RPC Endpoints">
         <span class="dot" id="node-dot"></span>
         <span id="node-label">LOCAL NODE</span>
-      </div>
+      </button>
       <button type="button" class="btn-ghost btn-sm hidden" id="btn-new-shard">+ Vault</button>
       <button type="button" class="btn-ghost btn-sm" id="btn-refresh">Sync</button>
     </div>
@@ -144,12 +144,26 @@
 
             <!-- STEP 2 -->
             <div id="onboard-step-2" class="hidden">
-              <div class="field">
+              <div class="micro mb-2">Cold Recovery Custody Mode</div>
+              <div class="seg-control" id="custody-mode-tabs">
+                <button type="button" class="seg-btn active" data-mode="generate">Generate New Cold Key</button>
+                <button type="button" class="seg-btn" data-mode="external">Use Existing Cold Address</button>
+              </div>
+
+              <div class="field" id="wrap-rec-pass">
                 <label for="f-rec-pass">
                   <span>Cold Recovery Passphrase</span>
                   <span class="c-due">NEVER WRITTEN TO DISK</span>
                 </label>
-                <input type="password" id="f-rec-pass" placeholder="8+ chars — controls cold L1 sweep &amp; escrow/sub refunds" required minlength="8">
+                <input type="password" id="f-rec-pass" placeholder="8+ chars — controls cold L1 sweep &amp; escrow/sub refunds" minlength="8">
+              </div>
+
+              <div class="field hidden" id="wrap-rec-addr">
+                <label for="f-rec-addr">
+                  <span>External Cold Parano1d Address</span>
+                  <span class="c-safe">HARDWARE / PARANO1D WALLET</span>
+                </label>
+                <input type="text" id="f-rec-addr" class="mono" placeholder="o1... or noid1... (cold key never enters this machine)">
               </div>
 
               <div class="grid-2">
@@ -167,7 +181,7 @@
               </div>
 
               <div class="note-box">
-                Two-key separation: hot agent signing uses an isolated OS session bounded strictly by L1 consensus. Your cold recovery passphrase is never saved on disk and survives Master Panic.
+                Two-key separation: hot agent signing uses an isolated OS session bounded strictly by L1 consensus. Your cold recovery custody is never saved in plaintext and survives Master Panic.
               </div>
 
               <div class="row-between mt-3">
@@ -227,6 +241,12 @@
     <section id="view-dashboard" class="hidden">
       <!-- TAB 1: OVERVIEW -->
       <div id="tab-overview">
+        <!-- MULTI-SHARD AUTO-ROUTING FLEET BAR (2+ SHARDS) -->
+        <div id="fleet-bar" class="fleet-bar hidden">
+          <span id="fleet-summary">AUTO-SHARD FLEET · 0 SHARDS</span>
+          <span class="c-safe">ZERO-WAIT PARALLEL ROUTING ACTIVE</span>
+        </div>
+
         <!-- 4-CELL HYPERLIQUID TELEMETRY STRIP -->
         <section class="telemetry-strip" aria-label="Vault Telemetry">
           <div class="t-cell">
@@ -291,6 +311,7 @@
             <button type="button" class="btn-ghost" id="btn-recover">Cold Sweep</button>
           </div>
           <div class="action-group">
+            <button type="button" class="btn-ghost btn-sm" id="btn-sim-attack">Test Guardrail</button>
             <button type="button" class="btn-ghost btn-sm" id="btn-backup">Backup / Restore</button>
           </div>
         </section>
@@ -325,8 +346,8 @@
           <div class="stack-col">
             <section class="panel">
               <div class="panel-head">
-                <h2 class="panel-title">Connect AI Agent (MCP)</h2>
-                <span class="panel-sub mono">8 TOOLS · ZERO KEYS IN LLM</span>
+                <h2 class="panel-title">Connect AI Agent (MCP · 12 Tools)</h2>
+                <span class="chip chip-safe" id="mcp-armed-chip">MCP ARMED</span>
               </div>
               <div class="panel-pad">
                 <div class="seg-control" id="mcp-client-tabs">
@@ -335,10 +356,16 @@
                   <button type="button" class="seg-btn" data-client="antigravity">Antigravity</button>
                   <button type="button" class="seg-btn" data-client="openclaw">OpenClaw</button>
                 </div>
-                <button type="button" class="btn-outline-mint btn-full mb-2" id="btn-copy-mcp">Copy 1-Click MCP Config</button>
+                <div class="grid-2 mb-2">
+                  <button type="button" class="btn-outline-mint" id="btn-install-mcp">1-Click Install</button>
+                  <button type="button" class="btn-ghost" id="btn-copy-mcp">Copy Config JSON</button>
+                </div>
                 <div class="grid-2">
                   <button type="button" class="btn-ghost btn-sm" id="btn-copy-doctor">Copy Doctor CLI</button>
                   <button type="button" class="btn-ghost btn-sm" id="btn-copy-headless">Copy Headless Setup</button>
+                </div>
+                <div id="hot-wiped-banner" class="note-box hidden mt-2">
+                  Hot signing session was wiped by Master Panic. Your L1 funds remain safe for Cold Sweep — deploy a replacement shard (+ Vault) to re-arm autonomous MCP signing.
                 </div>
                 <details class="disclosure">
                   <summary><span>INSPECT MCP JSON &amp; PATH</span><span>+</span></summary>
@@ -615,9 +642,58 @@
             </div>
           </div>
         </div>
+        <div class="swap-funnel">
+          <div class="row-between">
+            <span class="micro c-noid">FUND WITH BTC / ETH / SOL / USDC VIA NO1D SWAP</span>
+            <button type="button" class="btn-ghost btn-sm" id="btn-copy-swap-addr">Copy for No1d Swap</button>
+          </div>
+          <div class="dim">Bridge-free HTLC atomic swap straight into this L1-guarded vault address — zero custodian, zero wrapped tokens.</div>
+        </div>
         <div class="note-box mt-3">
           Send NOID from Parano1d Wallet or No1d Swap. Your vault's 699-byte L1 opening is already sealed and verified inside .no1dbackup.
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: NODE / RPC SETTINGS -->
+  <div class="modal-backdrop hidden" id="modal-node">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Parano1d Node / RPC Endpoints</h3>
+        <button type="button" class="btn-ghost btn-sm" data-close="modal-node">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="n-rpc1"><span>Primary RPC (Local Loopback or HTTPS #1)</span></label>
+          <input type="text" id="n-rpc1" class="mono" placeholder="http://127.0.0.1:18545 or https://rpc1.example.com">
+        </div>
+        <div class="field">
+          <label for="n-rpc2"><span>Secondary Independent HTTPS RPC (Required for Remote Mode)</span></label>
+          <input type="text" id="n-rpc2" class="mono" placeholder="Optional for loopback · Required for dual-HTTPS anti-eclipse">
+        </div>
+        <div class="note-box mb-3">
+          Single remote RPCs are rejected fail-closed. Use either 1 local loopback node or 2 independent public HTTPS endpoints (verified for tip/tx consensus agreement).
+        </div>
+        <button type="button" class="btn-primary btn-full" id="btn-save-node">Save RPC Endpoints</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: TRANSIENT COLD SIGN (ESCROW REFUND / SUB CANCEL / BUNKER UNLOCK) -->
+  <div class="modal-backdrop hidden" id="modal-cold-sign">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="cold-sign-title">Cold L1 Settlement</h3>
+        <button type="button" class="btn-ghost btn-sm" data-close="modal-cold-sign">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="cold-sign-desc" class="note-box mb-3"></div>
+        <div class="field">
+          <label for="cold-sign-pass"><span>Cold Recovery Passphrase (In-Memory Only)</span></label>
+          <input type="password" id="cold-sign-pass" placeholder="Never written to disk">
+        </div>
+        <button type="button" class="btn-primary btn-full" id="btn-exec-cold-sign">Sign &amp; Broadcast L1 Sweep</button>
       </div>
     </div>
   </div>

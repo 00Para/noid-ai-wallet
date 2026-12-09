@@ -21,7 +21,7 @@ use crate::contracts::{
 };
 use crate::engine::{
     create_vault, list_receipts, offline_vault_status, pay_from_vault_with_backup, recover_vault,
-    sync_vault, CreateVaultRequest, PayRequest, DEFAULT_LOCK_TIMEOUT,
+    simulate_attack, sync_vault, CreateVaultRequest, PayRequest, DEFAULT_LOCK_TIMEOUT,
 };
 use crate::fs_hardening::{
     lock_vault_file, read_regular_file_bounded, read_secret_file_0600, read_stdin_bounded,
@@ -36,7 +36,7 @@ use crate::secret::{KdfParams, Passphrase, WalletFile, WalletKey};
 use crate::store::{inspect_shard_pool, AgentVaultState};
 
 pub const USAGE: &str = "\
-noid-vault-cli — Parano1d L1 period_budget_wallet guardrail CLI (NOID AI Wallet v0.1)
+noid-vault-cli — Parano1d L1 consensus guardrail CLI (NOID AI Wallet v1.0)
 
 Commands:
   keygen         --role <spending|recovery|funding> --out <file> (--passphrase-file <file> | --passphrase-stdin)
@@ -50,9 +50,9 @@ Commands:
   sync           --vault <file> --noid-rpc <url> [--noid-rpc <url2>]
                  [--backup-out <file> --backup-passphrase-file <file>]
   pay            --vault <file> --to <addr> --amount-micronoid <u64> [--memo <text>]
-                 --noid-rpc <url> [--noid-rpc <url2>]
+                 --noid-rpc <url> [--noid-rpc <url2>] [--contract-file <file>]
                  [--wallet <file> (--passphrase-file <file> | --passphrase-stdin)]
-                 [--dry-run] [--human-approved] [--retry-pending]
+                 [--dry-run] [--human-approved] [--retry-pending] [--enforce-tripwire]
   receipts       --vault <file> [--limit <n>]
   recover        --vault <file> --noid-rpc <url> [--noid-rpc <url2>]
                  [--wallet <file> (--passphrase-file <file> | --passphrase-stdin)] [--dry-run]
@@ -60,7 +60,11 @@ Commands:
   verify-backup  --backup <file> (--passphrase-file <file> | --passphrase-stdin)
   restore        --backup <file> --vault <file> (--passphrase-file <file> | --passphrase-stdin) [--overwrite]
   policy         <show|freeze|unfreeze|set> --vault <file> [options]
+  bunker         <create|status|unlock> --bunker <file> [options]
+  escrow         <create|status|claim|refund> --escrow <file> [options]
+  sub            <create|status|pull|cancel|sync-successor> --sub <file> [options]
   shards         --vault <file1> [--vault <file2> ...] [--tip <u64>]
+  simulate-attack --vault <file> [--amount-micronoid <u64>] [--trigger-tripwire]
   smoke-remote   --noid-rpc <https1> --noid-rpc <https2> [--timeout-ms <ms>]
 ";
 
@@ -218,6 +222,7 @@ pub fn run_cli(args: &[String]) -> Result<Value, String> {
         "escrow" => cmd_escrow(&args[1..]),
         "sub" => cmd_sub(&args[1..]),
         "shards" => cmd_shards(&args[1..]),
+        "simulate-attack" => cmd_simulate_attack(&args[1..]),
         "smoke-remote" => cmd_smoke_remote(&args[1..]),
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
     }
@@ -989,6 +994,20 @@ fn cmd_shards(args: &[String]) -> Result<Value, String> {
     let tip = parse_u64(&flags, "tip")?.unwrap_or(0);
     let summary = inspect_shard_pool(&vaults, tip);
     serde_json::to_value(summary).map_err(|e| e.to_string())
+}
+
+fn cmd_simulate_attack(args: &[String]) -> Result<Value, String> {
+    let flags = parse_flags(
+        args,
+        &["vault", "amount-micronoid"],
+        &[],
+        &["trigger-tripwire"],
+    )?;
+    let vault = PathBuf::from(req(&flags, "vault")?);
+    let amount = parse_u64(&flags, "amount-micronoid")?;
+    let trip = has(&flags, "trigger-tripwire");
+    let rep = simulate_attack(&vault, amount, trip)?;
+    serde_json::to_value(rep).map_err(|e| e.to_string())
 }
 
 fn cmd_smoke_remote(args: &[String]) -> Result<Value, String> {
