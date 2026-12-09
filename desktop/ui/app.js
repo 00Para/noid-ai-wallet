@@ -1005,6 +1005,14 @@
     $("n-rpc2").value = urls[1] || "";
     $("modal-node").classList.remove("hidden");
   });
+  $("btn-rpc-preset-local").addEventListener("click", () => {
+    $("n-rpc1").value = "http://127.0.0.1:9601";
+    $("n-rpc2").value = "";
+  });
+  $("btn-rpc-preset-public").addEventListener("click", () => {
+    $("n-rpc1").value = "https://rpc1.no1dwallet.tech";
+    $("n-rpc2").value = "https://rpc2.no1dwallet.tech";
+  });
   $("btn-save-node").addEventListener("click", async () => {
     const rpcUrls = [$("n-rpc1").value.trim(), $("n-rpc2").value.trim()].filter(Boolean);
     const btn = $("btn-save-node");

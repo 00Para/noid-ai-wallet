@@ -16,6 +16,6 @@
 
 ## Parano1d RPC Endpoints
 - Local loopback node (recommended for large balances): `http://127.0.0.1:9601`
-- Public HTTPS RPC #1 (Live · Mainnet · EU · operated by `00`): `https://rpc1.no1dwallet.tech`
-- Public HTTPS RPC #2 (Provisioning · North America · operated by `00`): `https://rpc2.no1dwallet.tech`
+- Public HTTPS RPC #1 (Live · Mainnet · Hostinger DE · operated by `00`): `https://rpc1.no1dwallet.tech`
+- Public HTTPS RPC #2 (Live · Mainnet · Kyun/SkyLink NL · operated by `00`): `https://rpc2.no1dwallet.tech`
 - Note: NOID AI Wallet rejects single remote RPCs fail-closed. Use either 1 local loopback node (`http://127.0.0.1:9601`) or 2 distinct HTTPS endpoints.

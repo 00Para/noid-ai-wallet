@@ -21,8 +21,8 @@ Provision a guarded wallet, verified `.no1dbackup`, and `mcp-host.json` with zer
 node mcp/setup.js \
   --data-dir ~/.noid-agent \
   --recovery-key <OWNER_COLD_O1_ADDRESS> \
-  --rpc https://rpc1.example.com \
-  --rpc https://rpc2.example.com \
+  --rpc https://rpc1.no1dwallet.tech \
+  --rpc https://rpc2.no1dwallet.tech \
   --budget-noid 50 \
   --period-blocks 2880 \
   --reserve-noid 10 \

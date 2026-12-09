@@ -25,6 +25,10 @@ const { generateClientSnippets } = require("./lib/config-snippets");
 const { sanitizeForLlm } = require("./lib/policy-daemon");
 
 const MIN_V2_1_HEIGHT = 279_370;
+const DEFAULT_PUBLIC_RPCS = Object.freeze([
+  "https://rpc1.no1dwallet.tech",
+  "https://rpc2.no1dwallet.tech",
+]);
 
 function readSecretFile0600(fp) {
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -196,8 +200,15 @@ async function runBootstrap(opts) {
     throw new Error(`Vault '${vaultId}' already exists in ${opts.dataDir}; refusing to overwrite.`);
   }
 
+  const envRpcs = defaultRpcsFromEnv();
   const effectiveRpcs =
-    opts.rpcs && opts.rpcs.length > 0 ? opts.rpcs : defaultRpcsFromEnv();
+    opts.rpcs && opts.rpcs.length > 0
+      ? opts.rpcs
+      : envRpcs.length > 0
+      ? envRpcs
+      : opts.startHeight
+      ? []
+      : [...DEFAULT_PUBLIC_RPCS];
 
   let startHeight = opts.startHeight;
   if (!startHeight && effectiveRpcs.length > 0) {

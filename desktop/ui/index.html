@@ -157,11 +157,11 @@
                   <div class="grid-2">
                     <div class="field">
                       <label for="f-start-height"><span>Start Block Height</span></label>
-                      <input type="number" id="f-start-height" class="mono" value="300000" min="1" required>
+                      <input type="number" id="f-start-height" class="mono" value="381330" min="1" required>
                     </div>
                     <div class="field">
                       <label for="f-recover-at"><span>Cold Recovery Height</span></label>
-                      <input type="number" id="f-recover-at" class="mono" value="386400" min="2" required>
+                      <input type="number" id="f-recover-at" class="mono" value="467730" min="2" required>
                     </div>
                   </div>
                   <div class="field">
@@ -729,16 +729,20 @@
         <button type="button" class="btn-ghost btn-sm" data-close="modal-node">Close</button>
       </div>
       <div class="modal-body">
+        <div class="chip-strip mb-3">
+          <button type="button" class="quick-chip" id="btn-rpc-preset-local">Use Local Node (127.0.0.1:9601)</button>
+          <button type="button" class="quick-chip" id="btn-rpc-preset-public">Use Public Dual HTTPS (rpc1 + rpc2)</button>
+        </div>
         <div class="field">
           <label for="n-rpc1"><span>Primary RPC (Local Loopback or HTTPS #1)</span></label>
-          <input type="text" id="n-rpc1" class="mono" placeholder="http://127.0.0.1:9601 or https://rpc1.example.com">
+          <input type="text" id="n-rpc1" class="mono" placeholder="http://127.0.0.1:9601 or https://rpc1.no1dwallet.tech">
         </div>
         <div class="field">
           <label for="n-rpc2"><span>Secondary Independent HTTPS RPC (Required for Remote Mode)</span></label>
-          <input type="text" id="n-rpc2" class="mono" placeholder="Optional for loopback · Required for dual-HTTPS anti-eclipse">
+          <input type="text" id="n-rpc2" class="mono" placeholder="Optional for loopback · e.g. https://rpc2.no1dwallet.tech">
         </div>
         <div class="note-box mb-3">
-          Single remote RPCs are rejected fail-closed. Use either 1 local loopback node or 2 independent public HTTPS endpoints (verified for tip/tx consensus agreement).
+          Single remote RPCs are rejected fail-closed. Use either 1 local loopback node (recommended for large treasuries) or 2 distinct HTTPS endpoints. Note: <code>rpc1.no1dwallet.tech</code> (DE) &amp; <code>rpc2.no1dwallet.tech</code> (NL) are <code>00</code>-operated on separate providers.
         </div>
         <button type="button" class="btn-primary btn-full" id="btn-save-node">Save RPC Endpoints</button>
       </div>

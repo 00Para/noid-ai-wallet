@@ -30,7 +30,7 @@ node mcp/setup.js \
 ```
 
 > Use either **1 local loopback RPC** (`http://127.0.0.1:9601`, recommended for large treasuries) or **2 distinct public HTTPS RPCs** (dual-RPC consensus verification). Single remote RPCs are rejected fail-closed.
-> **Operator transparency:** `rpc1.no1dwallet.tech` (Live · EU) and `rpc2.no1dwallet.tech` (North America) are operated by `00` on separate cloud providers/continents; for independent verification, pair `rpc1` with a third-party Parano1d node or run your own local node on `127.0.0.1:9601`.
+> **Operator transparency:** `rpc1.no1dwallet.tech` (Live · Hostinger DE) and `rpc2.no1dwallet.tech` (Live · Kyun/SkyLink NL) are operated by `00` on separate cloud providers; for independent verification, pair `rpc1` with a third-party Parano1d node or run your own local node on `127.0.0.1:9601`.
 
 ## MCP Server Registration (12 Autonomous Tools)
 
