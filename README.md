@@ -1,5 +1,7 @@
 # NOID AI Wallet (`v1.0`)
 
+![NOID AI Wallet](assets/hero-vault.jpg)
+
 **The first post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian. Autonomous-ready.**
 
 ## Why NOID AI Wallet

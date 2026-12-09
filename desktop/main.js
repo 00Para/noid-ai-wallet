@@ -15,7 +15,7 @@
 const fs = require("fs");
 const path = require("path");
 const electron = require("electron");
-const { app, BrowserWindow, ipcMain, clipboard, dialog, session, protocol } = electron;
+const { app, BrowserWindow, ipcMain, clipboard, dialog, session, protocol, nativeImage } = electron;
 
 const { createGuard } = require("./lib/hardening");
 const { createDesktopBridge } = require("./lib/bridge");
@@ -30,6 +30,7 @@ const STATIC_ALLOWLIST = Object.freeze({
   "/styles.css": { file: "styles.css", mime: "text/css; charset=utf-8" },
   "/app.js": { file: "app.js", mime: "application/javascript; charset=utf-8" },
   "/qr.js": { file: "qr.js", mime: "application/javascript; charset=utf-8" },
+  "/icon.png": { file: "icon.png", mime: "image/png" },
   "/recovery-sheet.html": { file: "recovery-sheet.html", mime: "text/html; charset=utf-8" },
   "/recovery-sheet.css": { file: "recovery-sheet.css", mime: "text/css; charset=utf-8" },
   "/recovery-sheet.js": { file: "recovery-sheet.js", mime: "application/javascript; charset=utf-8" },
@@ -120,13 +121,26 @@ function registerStaticProtocol(ses) {
   });
 }
 
+function resolveAppIconPath() {
+  const candidates = [
+    path.join(__dirname, "build", "icon.png"),
+    path.join(__dirname, "ui", "icon.png"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return undefined;
+}
+
 function createMainWindow(guard, { show = true } = {}) {
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: 1220,
     height: 800,
     minWidth: 960,
     minHeight: 680,
     show,
+    icon: iconPath,
     backgroundColor: "#050908",
     paintWhenInitiallyHidden: true,
     title: "NOID AI Wallet",
@@ -183,6 +197,13 @@ if (process.argv.includes("--self-test")) {
 
   app.whenReady().then(() => {
     guard.install();
+    if (process.platform === "darwin" && app.dock) {
+      const iconPath = resolveAppIconPath();
+      if (iconPath) {
+        const dockImg = nativeImage.createFromPath(iconPath);
+        if (!dockImg.isEmpty()) app.dock.setIcon(dockImg);
+      }
+    }
 
     const dataDir = path.join(app.getPath("userData"), "vault-data");
     const bridge = createDesktopBridge({

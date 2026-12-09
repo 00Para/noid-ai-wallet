@@ -170,6 +170,14 @@ body {
   flex-shrink: 0;
 }
 
+.brand-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: block;
+  flex-shrink: 0;
+}
+
 .wordmark {
   font-family: var(--display);
   font-size: 14.5px;
