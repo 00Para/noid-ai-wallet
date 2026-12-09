@@ -78,7 +78,7 @@ describe("Public Parano1d JSON-RPC Allowlist Proxy", () => {
       const badMethod = await httpReq(proxyPort, { method: "GET", path: "/" });
       assert.equal(badMethod.status, 405);
 
-      // 3. Allowlisted NOID AI Wallet read methods succeed
+      // 3. Allowlisted NOID AI Wallet & No1d Swap read methods succeed
       for (const m of [
         "paranoid_blockCount",
         "paranoid_getNodeStatus",
@@ -87,6 +87,13 @@ describe("Public Parano1d JSON-RPC Allowlist Proxy", () => {
         "paranoid_getObjectInstances",
         "paranoid_estimateFeeDetailed",
         "paranoid_getTx",
+        "paranoid_getChainInfo",
+        "paranoid_getContractProtocol",
+        "paranoid_getPeerCount",
+        "paranoid_getSlotsByOwner",
+        "paranoid_getObjectStatus",
+        "paranoid_getMempoolStats",
+        "paranoid_getMempoolInfo",
       ]) {
         const r = await httpReq(proxyPort, {
           headers: { "Content-Type": "application/json", "X-Real-IP": "198.51.100.10" },
@@ -102,6 +109,8 @@ describe("Public Parano1d JSON-RPC Allowlist Proxy", () => {
         "paranoid_walletBalance",
         "paranoid_walletSend",
         "paranoid_walletWatchObject",
+        "paranoid_createObject",
+        "paranoid_stop",
         "paranoid_getMiningInfo",
         "paranoid_submitBlock",
         "__proto__",

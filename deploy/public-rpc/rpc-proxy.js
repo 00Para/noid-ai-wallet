@@ -35,6 +35,13 @@ const ALLOWED_READ_METHODS = new Set([
   "paranoid_verifyObjectReceipt",
   "paranoid_exportObjectReceipt",
   "paranoid_getMempoolEntry",
+  "paranoid_getChainInfo",
+  "paranoid_getContractProtocol",
+  "paranoid_getPeerCount",
+  "paranoid_getSlotsByOwner",
+  "paranoid_getObjectStatus",
+  "paranoid_getMempoolStats",
+  "paranoid_getMempoolInfo",
 ]);
 
 const ALLOWED_SUBMIT_METHODS = new Set(["paranoid_submitTxIntent"]);

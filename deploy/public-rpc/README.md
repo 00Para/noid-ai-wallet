@@ -19,8 +19,8 @@ parano1d (non-mining MDBX verification node, P2P :9600)
 
 ### Strictly Allowlisted RPC Methods
 - **NOID AI Wallet (8 methods):** `paranoid_blockCount`, `paranoid_getNodeStatus`, `paranoid_getBlockHeader`, `paranoid_getEpochAnchor`, `paranoid_getObjectInstances`, `paranoid_estimateFeeDetailed`, `paranoid_getTx`, `paranoid_submitTxIntent`
-- **No1d Swap & light-client safe read helpers (8 methods):** `paranoid_getBlockHash`, `paranoid_estimateFee`, `paranoid_getSlotHints`, `paranoid_getSlotHintsSalted`, `paranoid_validateAddress`, `paranoid_verifyObjectReceipt`, `paranoid_exportObjectReceipt`, `paranoid_getMempoolEntry`
-- **Hard-blocked (HTTP 403):** all `paranoid_wallet*`, mining, peer/admin methods, and all JSON-RPC batch arrays.
+- **No1d Swap & light-client safe read helpers (15 methods):** `paranoid_getBlockHash`, `paranoid_estimateFee`, `paranoid_getSlotHints`, `paranoid_getSlotHintsSalted`, `paranoid_validateAddress`, `paranoid_verifyObjectReceipt`, `paranoid_exportObjectReceipt`, `paranoid_getMempoolEntry`, `paranoid_getChainInfo`, `paranoid_getContractProtocol`, `paranoid_getPeerCount`, `paranoid_getSlotsByOwner`, `paranoid_getObjectStatus`, `paranoid_getMempoolStats`, `paranoid_getMempoolInfo`
+- **Hard-blocked (HTTP 403):** all `paranoid_wallet*`, `paranoid_createObject`, `paranoid_stop`, mining, peer/admin methods, and all JSON-RPC batch arrays.
 
 ---
 
