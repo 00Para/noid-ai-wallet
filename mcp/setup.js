@@ -11,7 +11,7 @@
  * Usage:
  *   node mcp/setup.js --data-dir ~/.noid-agent --recovery-key <cold_o1_addr> \
  *     [--vault-id agent-01] [--budget-noid 50] [--period-blocks 2880] [--reserve-noid 10] \
- *     [--start-height 300000] [--duration-days 30] [--rpc http://127.0.0.1:18545]
+ *     [--start-height 300000] [--duration-days 30] [--rpc http://127.0.0.1:9601]
  */
 
 const crypto = require("crypto");
@@ -64,7 +64,7 @@ function queryTipHeight(rpcUrl) {
     const parsed = new URL(rpcUrl);
     const mod = parsed.protocol === "https:" ? https : http;
     const body = Buffer.from(
-      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "blockCount", params: [] }),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "paranoid_blockCount", params: [] }),
       "utf8"
     );
     const req = mod.request(

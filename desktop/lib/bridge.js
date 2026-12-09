@@ -144,19 +144,19 @@ function createDesktopBridge({
   function loadSettings() {
     initDirs();
     if (!fs.existsSync(settingsPath)) {
-      return { rpcUrls: ["http://127.0.0.1:18545"], activeVaultId: null };
+      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null };
     }
     try {
       const s = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
       return {
-        rpcUrls: Array.isArray(s.rpcUrls) ? s.rpcUrls : ["http://127.0.0.1:18545"],
+        rpcUrls: Array.isArray(s.rpcUrls) ? s.rpcUrls : ["http://127.0.0.1:9601"],
         activeVaultId:
           typeof s.activeVaultId === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(s.activeVaultId)
             ? s.activeVaultId
             : null,
       };
     } catch {
-      return { rpcUrls: ["http://127.0.0.1:18545"], activeVaultId: null };
+      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null };
     }
   }
 

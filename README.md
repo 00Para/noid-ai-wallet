@@ -37,7 +37,7 @@ Connecting AI agents (Claude, Cursor, Antigravity, OpenClaw, or headless autonom
 node mcp/setup.js \
   --data-dir ~/.noid-agent \
   --recovery-key <YOUR_COLD_PARANO1D_ADDRESS> \
-  --rpc http://127.0.0.1:18545 \
+  --rpc http://127.0.0.1:9601 \
   --budget-noid 50 \
   --reserve-noid 10
 ```

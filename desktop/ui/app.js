@@ -684,20 +684,32 @@
     }
   }
 
-  // Modal close handlers (L-1: always clear password fields & pendingColdAction on close)
-  document.querySelectorAll("[data-close]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = $(btn.dataset.close);
-      if (target) {
-        target.querySelectorAll('input[type="password"]').forEach((inp) => {
-          inp.value = "";
-        });
-        if (btn.dataset.close === "modal-cold-sign") {
-          pendingColdAction = null;
-        }
-        target.classList.add("hidden");
-      }
+  // Modal close helper (L-1: always clear password fields & pendingColdAction on close)
+  function closeModal(target) {
+    if (!target) return;
+    target.querySelectorAll('input[type="password"]').forEach((inp) => {
+      inp.value = "";
     });
+    if (target.id === "modal-cold-sign") {
+      pendingColdAction = null;
+    }
+    target.classList.add("hidden");
+  }
+
+  document.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.addEventListener("click", () => closeModal($(btn.dataset.close)));
+  });
+
+  // Close modal on backdrop click or Escape key
+  document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) closeModal(backdrop);
+    });
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      document.querySelectorAll(".modal-backdrop:not(.hidden)").forEach((m) => closeModal(m));
+    }
   });
 
   // Top nav tab switcher
@@ -863,7 +875,7 @@
   // Node / RPC Settings Modal
   $("btn-node-pill").addEventListener("click", () => {
     const urls = (currentState && currentState.settings && currentState.settings.rpcUrls) || [];
-    $("n-rpc1").value = urls[0] || "http://127.0.0.1:18545";
+    $("n-rpc1").value = urls[0] || "http://127.0.0.1:9601";
     $("n-rpc2").value = urls[1] || "";
     $("modal-node").classList.remove("hidden");
   });
@@ -1001,7 +1013,7 @@
 
   $("btn-copy-headless").addEventListener("click", async () => {
     const rec = (currentState && currentState.status && currentState.status.recovery_key) || "<YOUR_COLD_O1_ADDRESS>";
-    await api.copyText(`node mcp/setup.js --data-dir ~/.noid-agent --recovery-key ${rec} --rpc http://127.0.0.1:18545 --budget-noid 50 --reserve-noid 10`);
+    await api.copyText(`node mcp/setup.js --data-dir ~/.noid-agent --recovery-key ${rec} --rpc http://127.0.0.1:9601 --budget-noid 50 --reserve-noid 10`);
     showToast("Headless AI bootstrap command copied.");
   });
 

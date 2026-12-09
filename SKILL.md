@@ -29,7 +29,7 @@ node mcp/setup.js \
   --duration-days 30
 ```
 
-> Use either **1 local loopback RPC** (`http://127.0.0.1:18545`) or **2 independent public HTTPS RPCs** (dual-RPC anti-eclipse verification). Single remote RPCs are rejected fail-closed.
+> Use either **1 local loopback RPC** (`http://127.0.0.1:9601`) or **2 independent public HTTPS RPCs** (dual-RPC anti-eclipse verification). Single remote RPCs are rejected fail-closed.
 
 ## MCP Server Registration (12 Autonomous Tools)
 
