@@ -69,6 +69,18 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     const sheetCssSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "recovery-sheet.css"), "utf8");
     assert.ok(stylesSrc.includes(".qr-bg") && stylesSrc.includes(".qr-fg"));
     assert.ok(sheetCssSrc.includes(".qr-bg") && sheetCssSrc.includes(".qr-fg"));
+
+    // Live UI state & modal layout regression assertions:
+    // 1) + Vault stays open across 8s polling; unsaved policy/alerts & open proof drawers survive refresh.
+    assert.ok(appSrc.includes("creatingNewVault"));
+    assert.ok(appSrc.includes("policyDirty") && appSrc.includes("alertsDirty"));
+    assert.ok(appSrc.includes("expandedProofKeys"));
+    // 2) Modal backdrop sits below macOS 48px hiddenInset titlebar & toast sits above modal backdrop.
+    assert.ok(/\.modal-backdrop\s*\{[^}]*padding:\s*56px\b/.test(stylesSrc));
+    assert.ok(/\.toast\s*\{[^}]*z-index:\s*120\b/.test(stylesSrc));
+    // 3) Onboarding form uses novalidate so hidden Step 2 fields never block Step 1 Enter submission.
+    const indexHtml = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
+    assert.ok(indexHtml.includes('id="create-vault-form"') && indexHtml.includes("novalidate"));
   });
 });
 
@@ -364,10 +376,5 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-    // Bonus QR CSS regression assertion: .qr-bg and .qr-fg defined so QR codes never render solid black
-    const stylesSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "styles.css"), "utf8");
-    const sheetCssSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "recovery-sheet.css"), "utf8");
-    assert.ok(stylesSrc.includes(".qr-bg") && stylesSrc.includes(".qr-fg"));
-    assert.ok(sheetCssSrc.includes(".qr-bg") && sheetCssSrc.includes(".qr-fg"));
   });
 });

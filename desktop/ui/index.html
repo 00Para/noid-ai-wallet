@@ -57,11 +57,11 @@
         <!-- LEFT PANE: CONFIGURATION DESK -->
         <div class="panel">
           <div class="step-strip">
-            <div class="step-tab active" id="step-chip-1"><span class="step-num">01</span> Guardrail Parameters</div>
-            <div class="step-tab" id="step-chip-2"><span class="step-num">02</span> Custody &amp; Backup</div>
+            <button type="button" class="step-tab active" id="step-chip-1"><span class="step-num">01</span> Guardrail Parameters</button>
+            <button type="button" class="step-tab" id="step-chip-2"><span class="step-num">02</span> Custody &amp; Backup</button>
           </div>
 
-          <form id="create-vault-form" class="panel-pad">
+          <form id="create-vault-form" class="panel-pad" novalidate>
             <!-- STEP 1 -->
             <div id="onboard-step-1">
               <div class="micro mb-2">Guardrail Profile</div>
@@ -190,7 +190,7 @@
                   <span>Cold Recovery Passphrase</span>
                   <span class="c-due">NEVER WRITTEN TO DISK</span>
                 </label>
-                <input type="password" id="f-rec-pass" placeholder="8+ chars — controls cold L1 sweep &amp; escrow/sub refunds" minlength="8">
+                <input type="password" id="f-rec-pass" placeholder="8+ chars — controls cold L1 sweep &amp; escrow/sub refunds">
               </div>
 
               <div class="field hidden" id="wrap-rec-addr">
@@ -207,11 +207,11 @@
                     <span>.no1dbackup Passphrase</span>
                     <span class="c-safe">ARGON2ID</span>
                   </label>
-                  <input type="password" id="f-bak-pass" placeholder="Must differ from cold recovery" required minlength="8">
+                  <input type="password" id="f-bak-pass" placeholder="Must differ from cold recovery">
                 </div>
                 <div class="field">
                   <label for="f-bak-pass2"><span>Confirm Backup Passphrase</span></label>
-                  <input type="password" id="f-bak-pass2" placeholder="Repeat backup passphrase" required minlength="8">
+                  <input type="password" id="f-bak-pass2" placeholder="Repeat backup passphrase">
                 </div>
               </div>
 
@@ -844,7 +844,7 @@
         <button type="button" class="btn-ghost btn-sm" data-close="modal-backup">Close</button>
       </div>
       <div class="modal-body">
-        <div class="modal-section">
+        <div class="modal-section" id="backup-export-section">
           <div class="micro c-safe mb-2">Export Encrypted Archive (Vault + Escrows + Subs)</div>
           <div class="field">
             <label for="exp-pass"><span>Backup Passphrase</span></label>

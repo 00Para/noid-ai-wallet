@@ -448,7 +448,7 @@ if (process.argv.includes("--self-test")) {
     }
 
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (!mainWin || mainWin.isDestroyed()) {
         mainWin = createMainWindow(guard);
       }
     });
