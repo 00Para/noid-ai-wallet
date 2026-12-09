@@ -83,8 +83,8 @@ if [[ ! -x /usr/local/bin/parano1d ]]; then
   WORKDIR="$(mktemp -d)"
   trap 'rm -rf "$WORKDIR"' EXIT
   cd "$WORKDIR"
-  TAG="$(curl -fsSL https://api.github.com/repos/proof-native/parano1d/releases/latest | python3 -c 'import sys,json; print(json.load(sys.stdin)["tag_name"])')"
-  echo "  Latest Parano1d release: $TAG"
+  TAG="${PARANO1D_TAG:-v2.1.0}"
+  echo "  Parano1d release: $TAG"
   curl -fLO "https://github.com/proof-native/parano1d/releases/download/${TAG}/parano1d-core-${TAG}-linux-x86_64.tar.gz"
   curl -fLO "https://github.com/proof-native/parano1d/releases/download/${TAG}/SHA256SUMS"
   grep "  parano1d-core-${TAG}-linux-x86_64.tar.gz$" SHA256SUMS | sha256sum --check
