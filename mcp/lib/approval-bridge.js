@@ -131,7 +131,18 @@ function listPendingTickets(approvalDir, nowMs = Date.now()) {
 
 function createApprovalTicket(
   approvalDir,
-  { vault_id, to, amount_micronoid, amount_noid, memo, threshold_micronoid, ttlMs = DEFAULT_TTL_MS }
+  {
+    vault_id,
+    to,
+    amount_micronoid,
+    amount_noid,
+    memo,
+    threshold_micronoid,
+    contract_type = null,
+    counterparty = null,
+    lock_blocks = null,
+    ttlMs = DEFAULT_TTL_MS,
+  }
 ) {
   ensureDir0700(approvalDir);
   const existing = listPendingTickets(approvalDir).filter((t) => t.vault_id === String(vault_id));
@@ -151,6 +162,9 @@ function createApprovalTicket(
     amount_noid: String(amount_noid),
     memo: String(memo || ""),
     threshold_micronoid: String(threshold_micronoid),
+    ...(contract_type ? { contract_type: String(contract_type) } : {}),
+    ...(counterparty ? { counterparty: String(counterparty) } : {}),
+    ...(lock_blocks != null ? { lock_blocks: Number(lock_blocks) } : {}),
     status: "pending",
     created_at_ms: now,
     expires_at_ms: now + Math.max(5_000, Math.min(ttlMs, 600_000)),

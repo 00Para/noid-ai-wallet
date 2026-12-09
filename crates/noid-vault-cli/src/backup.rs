@@ -10,10 +10,11 @@
 //!   during both `pack_backup` and `verify_backup` / `restore_backup`.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::contracts::{EscrowState, SubscriptionState};
 use crate::fs_hardening::{
     read_regular_file_bounded, system_now_unix, write_atomic_0600,
 };
@@ -39,6 +40,37 @@ const ALLOWED_BACKUP_NAMES: [&str; 4] = [
     "policy.json",
     "audit.jsonl",
 ];
+const MAX_BUNDLED_CONTRACTS: usize = 64;
+
+fn contracts_dir_for_vault(vault_path: &Path, vault_id: &str) -> PathBuf {
+    let parent = vault_path.parent().unwrap_or_else(|| Path::new("."));
+    if parent.file_name().and_then(|n| n.to_str()) == Some("vaults") {
+        parent
+            .parent()
+            .unwrap_or(parent)
+            .join("contracts")
+            .join(vault_id)
+    } else {
+        parent.join("contracts").join(vault_id)
+    }
+}
+
+fn validate_contract_backup_name(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("contracts/")?;
+    if rest.contains('/') || rest.contains('\\') || rest.contains("..") {
+        return None;
+    }
+    if let Some(id) = rest.strip_suffix(".escrow.json") {
+        if validate_vault_id(id).is_ok() {
+            return Some("escrow");
+        }
+    } else if let Some(id) = rest.strip_suffix(".sub.json") {
+        if validate_vault_id(id).is_ok() {
+            return Some("sub");
+        }
+    }
+    None
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +176,47 @@ pub fn pack_backup(
             sha256: sha256_hex(&raw),
             hex_data: hex::encode(&raw),
         });
+    }
+
+    // C-1: Bundle all active 699-byte escrow & subscription openings belonging to this vault
+    // so restoring a .no1dbackup prevents 42-block pruning loss on contracts too!
+    let cdir = contracts_dir_for_vault(vault_path, &state.vault_id);
+    if cdir.is_dir() {
+        let mut names: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(&cdir)
+            .map_err(|e| format!("read contracts dir {}: {e}", cdir.display()))?
+        {
+            let entry = entry.map_err(|e| format!("read contracts entry: {e}"))?;
+            let fname = entry.file_name().to_string_lossy().to_string();
+            let bname = format!("contracts/{fname}");
+            if validate_contract_backup_name(&bname).is_some() {
+                names.push(fname);
+            }
+        }
+        names.sort();
+        for fname in names.into_iter().take(MAX_BUNDLED_CONTRACTS) {
+            let fp = cdir.join(&fname);
+            let bname = format!("contracts/{fname}");
+            let raw = read_regular_file_bounded(&fp, MAX_BACKUP_PLAIN_BYTES, true)?;
+            match validate_contract_backup_name(&bname) {
+                Some("escrow") => {
+                    let st: EscrowState = serde_json::from_slice(&raw)
+                        .map_err(|e| format!("corrupt escrow {fname}: {e}"))?;
+                    st.validate()?;
+                }
+                Some("sub") => {
+                    let st: SubscriptionState = serde_json::from_slice(&raw)
+                        .map_err(|e| format!("corrupt subscription {fname}: {e}"))?;
+                    st.validate()?;
+                }
+                _ => continue,
+            }
+            files.push(BackupFileEntry {
+                name: bname,
+                sha256: sha256_hex(&raw),
+                hex_data: hex::encode(&raw),
+            });
+        }
     }
 
     let current_op = state.current_opening()?;
@@ -254,7 +327,8 @@ pub fn open_and_validate_backup(
     let mut parsed_successors: Vec<SuccessorLogEntry> = Vec::new();
 
     for entry in &plain.files {
-        if !ALLOWED_BACKUP_NAMES.contains(&entry.name.as_str()) {
+        let contract_kind = validate_contract_backup_name(&entry.name);
+        if !ALLOWED_BACKUP_NAMES.contains(&entry.name.as_str()) && contract_kind.is_none() {
             return Err(format!("disallowed filename in backup: {:?}", entry.name));
         }
         if !seen.insert(entry.name.clone()) {
@@ -314,7 +388,19 @@ pub fn open_and_validate_backup(
                 let _ = String::from_utf8(raw)
                     .map_err(|_| "backup audit.jsonl invalid UTF-8".to_string())?;
             }
-            _ => unreachable!(),
+            _ => match contract_kind {
+                Some("escrow") => {
+                    let st: EscrowState = serde_json::from_slice(&raw)
+                        .map_err(|e| format!("corrupt {} in backup: {e}", entry.name))?;
+                    st.validate()?;
+                }
+                Some("sub") => {
+                    let st: SubscriptionState = serde_json::from_slice(&raw)
+                        .map_err(|e| format!("corrupt {} in backup: {e}", entry.name))?;
+                    st.validate()?;
+                }
+                _ => return Err(format!("disallowed filename in backup: {:?}", entry.name)),
+            },
         }
     }
 
@@ -370,13 +456,21 @@ pub fn restore_backup(
 
     // Decode all files into memory first, then write with rollback snapshot on error.
     let mut plan: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::with_capacity(plain.files.len());
+    let restore_contracts_dir = contracts_dir_for_vault(target_vault_path, &plain.vault_id);
     for entry in &plain.files {
         let dest = match entry.name.as_str() {
             "vault.json" => target_vault_path.to_path_buf(),
             "vault.successors.jsonl" => successor_log_path(target_vault_path),
             "policy.json" => policy_path_for(target_vault_path),
             "audit.jsonl" => audit_log_path(target_vault_path),
-            _ => return Err(format!("disallowed restore file {}", entry.name)),
+            other => {
+                if validate_contract_backup_name(other).is_some() {
+                    let fname = other.strip_prefix("contracts/").unwrap();
+                    restore_contracts_dir.join(fname)
+                } else {
+                    return Err(format!("disallowed restore file {other}"));
+                }
+            }
         };
         if no_overwrite && dest.exists() {
             return Err(format!(

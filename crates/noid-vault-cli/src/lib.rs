@@ -3,6 +3,7 @@
 pub mod backup;
 pub mod bunker;
 pub mod cli;
+pub mod contracts;
 pub mod engine;
 pub mod fs_hardening;
 pub mod policy;

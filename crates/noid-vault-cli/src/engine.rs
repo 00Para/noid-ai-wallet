@@ -200,6 +200,7 @@ pub struct VaultStatusReport {
     pub label: String,
     pub current_root_address: String,
     pub initial_root_address: String,
+    pub spending_key: String,
     pub recovery_key: String,
     pub closed: bool,
     pub busy: bool,
@@ -285,6 +286,7 @@ pub fn build_status_report(
         label: state.label.clone(),
         current_root_address: state.current_root_address.clone(),
         initial_root_address: state.initial_root_address.clone(),
+        spending_key: state.params.spending_key.clone(),
         recovery_key: state.params.recovery_key.clone(),
         closed: state.closed,
         busy: state.pending_tx.is_some(),
@@ -533,6 +535,10 @@ pub struct PayRequest {
     /// When true (set by MCP agent daemon or live agent spends), security violations
     /// trip `policy.auto_freeze_on_violation` and automatically freeze the vault!
     pub enforce_tripwire: bool,
+    /// Optional verified escrow/subscription contract JSON file when funding a contract UTXO.
+    /// Rust verifies the 699-byte L1 opening, confirms `root_address == to` & cold `recovery_key`
+    /// custody, and evaluates `HostPolicy.recipient_allowlist` against the true counterparty.
+    pub contract_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -648,7 +654,22 @@ pub fn pay_from_vault_with_backup(
         if pending.kind != VaultTxKind::Pay {
             return Err("pending_tx is a Recover close, not a Pay".to_string());
         }
-        match evaluate_policy(&policy, &pending.to, pending.amount_micronoid, &pending.memo, true) {
+        let retry_policy_recipient = if let Some(ref cf) = req.contract_file {
+            crate::contracts::verify_contract_funding_target(
+                cf,
+                &pending.to,
+                &state.params.recovery_key,
+            )?
+        } else {
+            pending.to.clone()
+        };
+        match evaluate_policy(
+            &policy,
+            &retry_policy_recipient,
+            pending.amount_micronoid,
+            &pending.memo,
+            true,
+        ) {
             PolicyDecision::Allow => {}
             PolicyDecision::Block { code, reason } => {
                 let _ = append_audit_entry(
@@ -726,7 +747,20 @@ pub fn pay_from_vault_with_backup(
     }
 
     // 2. Layer-2 Host Policy gate (outside LLM).
-    match evaluate_policy(&policy, &req.to, req.amount_micronoid, &req.memo, req.human_approved) {
+    // When funding an escrow/subscription contract, cryptographically verify its 699-byte L1 opening
+    // and evaluate recipient_allowlist against the true counterparty (payee/provider), never an opaque root!
+    let policy_recipient = if let Some(ref cf) = req.contract_file {
+        crate::contracts::verify_contract_funding_target(cf, &req.to, &state.params.recovery_key)?
+    } else {
+        req.to.clone()
+    };
+    match evaluate_policy(
+        &policy,
+        &policy_recipient,
+        req.amount_micronoid,
+        &req.memo,
+        req.human_approved,
+    ) {
         PolicyDecision::Allow => {}
         PolicyDecision::RequireApproval {
             threshold_micronoid,

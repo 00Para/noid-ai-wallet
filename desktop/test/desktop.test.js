@@ -8,6 +8,7 @@ const path = require("path");
 
 const { createDesktopBridge } = require("../lib/bridge");
 const { createApprovalTicket } = require("../../mcp/lib/approval-bridge");
+const { runBootstrap } = require("../../mcp/setup");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const BIN_NAME = process.platform === "win32" ? "noid-vault-cli.exe" : "noid-vault-cli";
@@ -63,6 +64,11 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     const sheetSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "recovery-sheet.js"), "utf8");
     assert.ok(appSrc.includes("renderSvgElement") && !appSrc.includes("createSvgElement"));
     assert.ok(sheetSrc.includes("renderSvgElement") && !sheetSrc.includes("createSvgElement"));
+    // Bonus QR CSS regression assertion: .qr-bg and .qr-fg defined so QR codes never render solid black
+    const stylesSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "styles.css"), "utf8");
+    const sheetCssSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "recovery-sheet.css"), "utf8");
+    assert.ok(stylesSrc.includes(".qr-bg") && stylesSrc.includes(".qr-fg"));
+    assert.ok(sheetCssSrc.includes(".qr-bg") && sheetCssSrc.includes(".qr-fg"));
   });
 });
 
@@ -211,8 +217,120 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       assert.ok(!fs.existsSync(path.join(bridge.paths.walletsDir, "demo-agent.hot.pass")));
       const afterPanic = await bridge.getDashboardState("demo-agent");
       assert.equal(afterPanic.status.frozen, true);
+
+      // v0.2: Consensus AI Escrow + Consensus Subscription (C-1 cold recovery custody!) + Mobile Alerts
+      // Use a distinct payee address (different from demo-agent's cold recovery_key).
+      const otherPayee = (await bridge.getDashboardState("restored-agent")).status.spending_key;
+      const esc = await bridge.createEscrowContract({
+        vaultId: "demo-agent",
+        payeeAddress: otherPayee,
+        expiryBlocks: 120,
+        memo: "GPU Batch Job",
+      });
+      assert.ok(esc.escrow_id && esc.escrow_id.startsWith("esc-"));
+      assert.ok(esc.root_address && esc.root_address.length > 20);
+      // C-1 assertion: escrow refund custody MUST be bound to cold recoveryAddress (NEVER hot spending key!)
+      assert.equal(esc.payer_address, created.recoveryAddress);
+
+      const sub = await bridge.createSubscriptionContract({
+        vaultId: "demo-agent",
+        providerAddress: otherPayee,
+        paymentNoid: "5",
+        periodBlocks: 2880,
+        periods: 4,
+        label: "Inference API",
+      });
+      assert.ok(sub.sub_id && sub.sub_id.startsWith("sub-"));
+      assert.ok(sub.root_address && sub.root_address.length > 20);
+      assert.equal(sub.payer_address, created.recoveryAddress);
+
+      const alertSave = bridge.saveAlerts({
+        enabled: true,
+        telegramBotToken: "123456:SECRET_TEST_TOKEN_DO_NOT_LEAK",
+        telegramChatId: "99887766",
+        webhookUrl: "https://alerts.example.com/SECRET_WEBHOOK_PATH",
+      });
+      assert.equal(alertSave.enabled, true);
+      assert.equal(alertSave.hasTelegramBotToken, true);
+      assert.equal(alertSave.telegramBotToken, undefined);
+      // M-4 assertion: webhook bearer URL is redacted to host only!
+      assert.equal(alertSave.hasWebhookUrl, true);
+      assert.equal(alertSave.webhookHost, "alerts.example.com");
+      assert.equal(alertSave.webhookUrl, undefined);
+
+      const dashV2 = await bridge.getDashboardState("demo-agent");
+      assert.equal(dashV2.contracts.escrows.length, 1);
+      assert.equal(dashV2.contracts.escrows[0].escrow_id, esc.escrow_id);
+      assert.equal(dashV2.contracts.subscriptions.length, 1);
+      assert.equal(dashV2.contracts.subscriptions[0].sub_id, sub.sub_id);
+      assert.equal(dashV2.alerts.hasTelegramBotToken, true);
+      assert.equal(dashV2.alerts.telegramBotToken, undefined);
+      assert.ok(!JSON.stringify(dashV2).includes("SECRET_TEST_TOKEN_DO_NOT_LEAK"));
+      assert.ok(!JSON.stringify(dashV2).includes("SECRET_WEBHOOK_PATH"));
+
+      // C-1 assertion: .no1dbackup bundles & verifies vault's active 699-byte escrow & subscription openings!
+      const v2Export = path.join(tmpDir, "with-contracts.no1dbackup");
+      const v2ExpRes = await bridge.exportBackup("demo-agent", v2Export, BACKUP_PASS);
+      assert.ok(v2ExpRes.bundled_files.some((f) => f.endsWith(".escrow.json")));
+      assert.ok(v2ExpRes.bundled_files.some((f) => f.endsWith(".sub.json")));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("bootstraps an autonomous AI wallet with zero human GUI via mcp/setup.js while keeping cold recovery custody external", async () => {
+    assert.ok(fs.existsSync(CLI_BIN), `expected compiled noid-vault-cli at ${CLI_BIN}`);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-ai-bootstrap-test-"));
+    try {
+      // Generate a valid external cold Parano1d address using an isolated temp dir
+      const coldDir = path.join(tmpDir, "cold-owner");
+      const coldBridge = createDesktopBridge({
+        dataDir: coldDir,
+        cliPath: CLI_BIN,
+        mcpServerPath: MCP_SERVER,
+        fastKdfForTests: false,
+      });
+      const coldCreated = await coldBridge.createAgentVault({
+        vaultId: "cold-seed",
+        label: "Cold Owner Seed",
+        budgetNoid: "10",
+        reserveNoid: "1",
+        startHeight: 300_000,
+        periodBlocks: 2880,
+        recoverAt: 386_400,
+        recoveryPassphrase: "cold-owner-only-pass-999",
+        backupPassphrase: "cold-owner-backup-pass-111",
+      });
+
+      const agentDir = path.join(tmpDir, "autonomous-agent");
+      const boot = await runBootstrap({
+        dataDir: agentDir,
+        vaultId: "openclaw-headless",
+        label: "Headless OpenClaw",
+        recoveryKey: coldCreated.recoveryAddress,
+        budgetNoid: "25",
+        periodBlocks: 2880,
+        reserveNoid: "5",
+        startHeight: 300_000,
+        durationDays: 14,
+        cliPath: CLI_BIN,
+        fastKdf: false,
+      });
+
+      assert.equal(boot.ok, true);
+      assert.equal(boot.vault_id, "openclaw-headless");
+      assert.equal(boot.recovery_address, coldCreated.recoveryAddress);
+      assert.equal(boot.backup_verified, true);
+      assert.ok(fs.existsSync(boot.backup_path));
+      assert.ok(fs.existsSync(boot.mcp_config_path));
+      assert.ok(boot.mcp_server_entry.command === "node");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+    // Bonus QR CSS regression assertion: .qr-bg and .qr-fg defined so QR codes never render solid black
+    const stylesSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "styles.css"), "utf8");
+    const sheetCssSrc = fs.readFileSync(path.join(__dirname, "..", "ui", "recovery-sheet.css"), "utf8");
+    assert.ok(stylesSrc.includes(".qr-bg") && stylesSrc.includes(".qr-fg"));
+    assert.ok(sheetCssSrc.includes(".qr-bg") && sheetCssSrc.includes(".qr-fg"));
   });
 });

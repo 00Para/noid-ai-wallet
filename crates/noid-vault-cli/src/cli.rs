@@ -14,6 +14,11 @@ use serde_json::{json, Value};
 
 use crate::backup::{pack_backup, restore_backup, verify_backup};
 use crate::bunker::{create_bunker, status_bunker, unlock_bunker, CreateBunkerRequest};
+use crate::contracts::{
+    cancel_subscription, create_escrow, create_subscription, pull_subscription, settle_escrow,
+    status_escrow, status_subscription, sync_subscription_successor, CreateEscrowRequest,
+    CreateSubRequest,
+};
 use crate::engine::{
     create_vault, list_receipts, offline_vault_status, pay_from_vault_with_backup, recover_vault,
     sync_vault, CreateVaultRequest, PayRequest, DEFAULT_LOCK_TIMEOUT,
@@ -210,6 +215,8 @@ pub fn run_cli(args: &[String]) -> Result<Value, String> {
         "restore" => cmd_restore(&args[1..]),
         "policy" => cmd_policy(&args[1..]),
         "bunker" => cmd_bunker(&args[1..]),
+        "escrow" => cmd_escrow(&args[1..]),
+        "sub" => cmd_sub(&args[1..]),
         "shards" => cmd_shards(&args[1..]),
         "smoke-remote" => cmd_smoke_remote(&args[1..]),
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -391,6 +398,7 @@ fn cmd_pay(args: &[String]) -> Result<Value, String> {
             "noid-rpc-file",
             "backup-out",
             "backup-passphrase-file",
+            "contract-file",
             "timeout-ms",
         ],
         &["noid-rpc"],
@@ -427,6 +435,7 @@ fn cmd_pay(args: &[String]) -> Result<Value, String> {
         human_approved: has(&flags, "human-approved"),
         retry_pending,
         enforce_tripwire: has(&flags, "enforce-tripwire"),
+        contract_file: opt(&flags, "contract-file").map(PathBuf::from),
     };
 
     let wallet_and_pass = if !dry_run && !retry_pending {
@@ -746,6 +755,222 @@ fn cmd_bunker(args: &[String]) -> Result<Value, String> {
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
         other => Err(format!("unknown bunker subcommand {other:?}")),
+    }
+}
+
+fn cmd_escrow(args: &[String]) -> Result<Value, String> {
+    let Some(sub) = args.first() else {
+        return Err("escrow requires subcommand: create | status | claim | refund".to_string());
+    };
+    match sub.as_str() {
+        "create" => {
+            let flags = parse_flags(
+                &args[1..],
+                &[
+                    "escrow",
+                    "escrow-id",
+                    "memo",
+                    "payer-address",
+                    "payee-address",
+                    "expiry-height",
+                    "max-fee-micronoid",
+                ],
+                &[],
+                &["allow-low-occupancy-fee"],
+            )?;
+            let rep = create_escrow(&CreateEscrowRequest {
+                escrow_path: PathBuf::from(req(&flags, "escrow")?),
+                escrow_id: req(&flags, "escrow-id")?.to_string(),
+                memo: opt(&flags, "memo").unwrap_or("").to_string(),
+                payer_address: req(&flags, "payer-address")?.to_string(),
+                payee_address: req(&flags, "payee-address")?.to_string(),
+                expiry_height: req_u64(&flags, "expiry-height")?,
+                max_fee_micronoid: parse_u64(&flags, "max-fee-micronoid")?
+                    .unwrap_or(MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY),
+                allow_low_occupancy_fee: has(&flags, "allow-low-occupancy-fee"),
+            })?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+        "status" => {
+            let flags = parse_flags(
+                &args[1..],
+                &["escrow", "timeout-ms", "noid-rpc-file"],
+                &["noid-rpc"],
+                &[],
+            )?;
+            let escrow = PathBuf::from(req(&flags, "escrow")?);
+            let rpcs = load_rpc_urls(&flags)?;
+            if rpcs.is_empty() {
+                return serde_json::to_value(status_escrow(&escrow, None)?).map_err(|e| e.to_string());
+            }
+            let timeout = parse_u64(&flags, "timeout-ms")?
+                .map(Duration::from_millis)
+                .unwrap_or(DEFAULT_RPC_TIMEOUT);
+            let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
+            client.preflight().map_err(|e| e.to_string())?;
+            serde_json::to_value(status_escrow(&escrow, Some(&client))?).map_err(|e| e.to_string())
+        }
+        "claim" | "refund" => {
+            let flags = parse_flags(
+                &args[1..],
+                &["escrow", "wallet", "passphrase-file", "noid-rpc-file", "timeout-ms"],
+                &["noid-rpc"],
+                &["dry-run", "passphrase-stdin"],
+            )?;
+            let escrow = PathBuf::from(req(&flags, "escrow")?);
+            let rpcs = load_rpc_urls(&flags)?;
+            let timeout = parse_u64(&flags, "timeout-ms")?
+                .map(Duration::from_millis)
+                .unwrap_or(DEFAULT_RPC_TIMEOUT);
+            let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
+            client.preflight().map_err(|e| e.to_string())?;
+            let dry_run = has(&flags, "dry-run");
+            let wallet_and_pass = if !dry_run {
+                let wpath = PathBuf::from(req(&flags, "wallet")?);
+                let wf = WalletFile::load(&wpath)?;
+                let pass = read_passphrase(&flags, "passphrase-file", "passphrase-stdin")?;
+                Some((wf, pass))
+            } else {
+                None
+            };
+            let rep = match &wallet_and_pass {
+                Some((wf, pass)) => settle_escrow(&escrow, &client, sub, Some((wf, pass)), false)?,
+                None => settle_escrow(&escrow, &client, sub, None, true)?,
+            };
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown escrow subcommand {other:?}")),
+    }
+}
+
+fn cmd_sub(args: &[String]) -> Result<Value, String> {
+    let Some(sub) = args.first() else {
+        return Err("sub requires subcommand: create | status | pull | cancel".to_string());
+    };
+    match sub.as_str() {
+        "create" => {
+            let flags = parse_flags(
+                &args[1..],
+                &[
+                    "sub",
+                    "sub-id",
+                    "label",
+                    "payer-address",
+                    "provider-address",
+                    "first-due-height",
+                    "period-blocks",
+                    "payment-micronoid",
+                    "recover-at",
+                    "max-fee-micronoid",
+                ],
+                &[],
+                &["allow-low-occupancy-fee"],
+            )?;
+            let rep = create_subscription(&CreateSubRequest {
+                sub_path: PathBuf::from(req(&flags, "sub")?),
+                sub_id: req(&flags, "sub-id")?.to_string(),
+                label: opt(&flags, "label").unwrap_or("AI Subscription").to_string(),
+                payer_address: req(&flags, "payer-address")?.to_string(),
+                provider_address: req(&flags, "provider-address")?.to_string(),
+                first_due_height: req_u64(&flags, "first-due-height")?,
+                period_blocks: req_u64(&flags, "period-blocks")?,
+                payment_micronoid: req_u64(&flags, "payment-micronoid")?,
+                recover_at: req_u64(&flags, "recover-at")?,
+                max_fee_micronoid: parse_u64(&flags, "max-fee-micronoid")?
+                    .unwrap_or(MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY),
+                allow_low_occupancy_fee: has(&flags, "allow-low-occupancy-fee"),
+            })?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+        "status" => {
+            let flags = parse_flags(
+                &args[1..],
+                &["sub", "timeout-ms", "noid-rpc-file"],
+                &["noid-rpc"],
+                &[],
+            )?;
+            let sub_path = PathBuf::from(req(&flags, "sub")?);
+            let rpcs = load_rpc_urls(&flags)?;
+            if rpcs.is_empty() {
+                return serde_json::to_value(status_subscription(&sub_path, None)?)
+                    .map_err(|e| e.to_string());
+            }
+            let timeout = parse_u64(&flags, "timeout-ms")?
+                .map(Duration::from_millis)
+                .unwrap_or(DEFAULT_RPC_TIMEOUT);
+            let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
+            client.preflight().map_err(|e| e.to_string())?;
+            serde_json::to_value(status_subscription(&sub_path, Some(&client))?)
+                .map_err(|e| e.to_string())
+        }
+        "pull" => {
+            let flags = parse_flags(
+                &args[1..],
+                &["sub", "wallet", "passphrase-file", "noid-rpc-file", "timeout-ms"],
+                &["noid-rpc"],
+                &["passphrase-stdin"],
+            )?;
+            let sub_path = PathBuf::from(req(&flags, "sub")?);
+            let rpcs = load_rpc_urls(&flags)?;
+            let timeout = parse_u64(&flags, "timeout-ms")?
+                .map(Duration::from_millis)
+                .unwrap_or(DEFAULT_RPC_TIMEOUT);
+            let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
+            client.preflight().map_err(|e| e.to_string())?;
+            let wpath = PathBuf::from(req(&flags, "wallet")?);
+            let wf = WalletFile::load(&wpath)?;
+            let pass = read_passphrase(&flags, "passphrase-file", "passphrase-stdin")?;
+            let rep = pull_subscription(&sub_path, &client, (&wf, &pass))?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+        "cancel" => {
+            let flags = parse_flags(
+                &args[1..],
+                &["sub", "wallet", "passphrase-file", "noid-rpc-file", "timeout-ms"],
+                &["noid-rpc"],
+                &["dry-run", "passphrase-stdin"],
+            )?;
+            let sub_path = PathBuf::from(req(&flags, "sub")?);
+            let rpcs = load_rpc_urls(&flags)?;
+            let timeout = parse_u64(&flags, "timeout-ms")?
+                .map(Duration::from_millis)
+                .unwrap_or(DEFAULT_RPC_TIMEOUT);
+            let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
+            client.preflight().map_err(|e| e.to_string())?;
+            let dry_run = has(&flags, "dry-run");
+            let wallet_and_pass = if !dry_run {
+                let wpath = PathBuf::from(req(&flags, "wallet")?);
+                let wf = WalletFile::load(&wpath)?;
+                let pass = read_passphrase(&flags, "passphrase-file", "passphrase-stdin")?;
+                Some((wf, pass))
+            } else {
+                None
+            };
+            let rep = match &wallet_and_pass {
+                Some((wf, pass)) => cancel_subscription(&sub_path, &client, Some((wf, pass)), false)?,
+                None => cancel_subscription(&sub_path, &client, None, true)?,
+            };
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+        "sync-successor" => {
+            let flags = parse_flags(
+                &args[1..],
+                &["sub", "pull-height", "noid-rpc-file", "timeout-ms"],
+                &["noid-rpc"],
+                &[],
+            )?;
+            let sub_path = PathBuf::from(req(&flags, "sub")?);
+            let pull_height = req_u64(&flags, "pull-height")?;
+            let rpcs = load_rpc_urls(&flags)?;
+            let timeout = parse_u64(&flags, "timeout-ms")?
+                .map(Duration::from_millis)
+                .unwrap_or(DEFAULT_RPC_TIMEOUT);
+            let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
+            client.preflight().map_err(|e| e.to_string())?;
+            let rep = sync_subscription_successor(&sub_path, &client, pull_height)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown sub subcommand {other:?}")),
     }
 }
 

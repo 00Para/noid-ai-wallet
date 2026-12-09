@@ -18,6 +18,14 @@ const {
   waitForHumanDecision,
 } = require("../lib/approval-bridge");
 const { generateClientSnippets } = require("../lib/config-snippets");
+const {
+  isPrivateOrBlockedIp,
+  validateTelegramChatId,
+  saveAlertsConfig,
+  readAlertsConfig,
+  redactAlertsConfig,
+  createAlertClient,
+} = require("../lib/alerts");
 
 describe("exact decimal NOID <-> μNOID conversion", () => {
   it("converts exact decimals without float drift", () => {
@@ -53,10 +61,19 @@ describe("dual-RPC endpoint validation", () => {
 });
 
 describe("MCP protocol & Host Policy Daemon", () => {
-  it("exposes exactly 3 tools and blocks prompt injection & secret leakage", async () => {
+  it("exposes all 8 autonomous L1 tools and blocks prompt injection & secret leakage", async () => {
     assert.deepEqual(
       TOOLS.map((t) => t.name),
-      ["wallet_balance", "wallet_pay", "wallet_receipts"]
+      [
+        "wallet_balance",
+        "wallet_pay",
+        "wallet_receipts",
+        "wallet_escrow_create",
+        "wallet_escrow_refund",
+        "wallet_subscribe",
+        "wallet_subscription_cancel",
+        "wallet_contracts",
+      ]
     );
 
     const calls = [];
@@ -251,6 +268,102 @@ describe("MCP protocol & Host Policy Daemon", () => {
       assert.equal(parsed.mcpServers["noid-ai-wallet"].command, "node");
       assert.ok(!snips[k].json.includes("passphrase"));
       assert.ok(!snips[k].json.includes("secret"));
+    }
+  });
+
+  it("Telegram & webhook alerts enforce strict private-chat auth, SSRF IP blocking, freshness, and token/webhook redaction", async () => {
+    // H-2: SSRF private/metadata IP checks
+    assert.equal(isPrivateOrBlockedIp("127.0.0.1"), true);
+    assert.equal(isPrivateOrBlockedIp("169.254.169.254"), true);
+    assert.equal(isPrivateOrBlockedIp("10.0.0.5"), true);
+    assert.equal(isPrivateOrBlockedIp("::1"), true);
+    assert.equal(isPrivateOrBlockedIp("::ffff:127.0.0.1"), true);
+    assert.equal(isPrivateOrBlockedIp("fc00::1"), true);
+    assert.equal(isPrivateOrBlockedIp("93.184.216.34"), false);
+
+    // H-3: Group/supergroup chat IDs must be rejected
+    assert.throws(() => validateTelegramChatId("-100123456789"));
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-alerts-"));
+    try {
+      const cfgPath = path.join(dir, "alerts.json");
+      const TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ12345";
+      const OWNER_CHAT = "987654321";
+      saveAlertsConfig(cfgPath, {
+        enabled: true,
+        telegramBotToken: TOKEN,
+        telegramChatId: OWNER_CHAT,
+        webhookUrl: "https://hooks.example.com/services/SECRET_BEARER_PATH",
+      });
+      const loaded = readAlertsConfig(cfgPath);
+      assert.equal(loaded.telegramChatId, OWNER_CHAT);
+      const redacted = redactAlertsConfig(loaded);
+      assert.equal(redacted.hasTelegramBotToken, true);
+      assert.equal("telegramBotToken" in redacted, false);
+      // M-4: Webhook bearer secret must NEVER echo back to renderer!
+      assert.equal(redacted.hasWebhookUrl, true);
+      assert.equal(redacted.webhookHost, "hooks.example.com");
+      assert.equal("webhookUrl" in redacted, false);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const outbound = [];
+      let frozeCount = 0;
+      const client = createAlertClient(cfgPath, {
+        httpsPost: async (url, body) => {
+          outbound.push({ url, body });
+          if (url.endsWith("/getUpdates")) {
+            return {
+              ok: true,
+              result: [
+                // Unauthorized attacker chat_id -> MUST BE IGNORED!
+                { update_id: 10, message: { date: nowSec, from: { id: 111111111 }, chat: { id: 111111111 }, text: "/freeze" } },
+                // Spoofed sender from.id inside matching chat.id -> MUST BE IGNORED!
+                { update_id: 11, message: { date: nowSec, from: { id: 222222222 }, chat: { id: Number(OWNER_CHAT) }, text: "/freeze" } },
+                // Bot sender -> MUST BE IGNORED!
+                { update_id: 12, message: { date: nowSec, from: { id: Number(OWNER_CHAT), is_bot: true }, chat: { id: Number(OWNER_CHAT) }, text: "/freeze" } },
+                // Stale replay (>120s old) -> MUST BE IGNORED!
+                { update_id: 13, message: { date: nowSec - 600, from: { id: Number(OWNER_CHAT) }, chat: { id: Number(OWNER_CHAT) }, text: "/freeze" } },
+                // Fresh authorized owner private-chat callback tap -> MUST FREEZE!
+                {
+                  update_id: 14,
+                  callback_query: {
+                    id: "cb-1",
+                    from: { id: Number(OWNER_CHAT), is_bot: false },
+                    data: "freeze:agent-01",
+                    message: { date: nowSec, chat: { id: Number(OWNER_CHAT) } },
+                  },
+                },
+              ],
+            };
+          }
+          return { ok: true };
+        },
+      });
+
+      const res = await client.sendAlert({
+        type: "blocked_attack",
+        vault_id: "agent-01",
+        block_code: "blocked_l1_budget",
+        tripwire_triggered: true,
+        amount_noid: "5000",
+        detail: "exceeds cap",
+      });
+      assert.equal(res.sent, true);
+      assert.equal(res.telegram, true);
+      assert.equal(res.webhook, true);
+
+      const polled = await client.pollTelegramCommands({
+        onFreeze: async () => {
+          frozeCount++;
+        },
+        onPanic: async () => {},
+        onStatus: async () => "ok",
+        onApprove: async () => "ok",
+      });
+      assert.equal(polled.handled, 1);
+      assert.equal(frozeCount, 1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -235,6 +235,7 @@ fn full_agent_vault_lifecycle_with_prompt_injection_and_cold_recovery() {
             human_approved: false,
             retry_pending: false,
             enforce_tripwire: true,
+            contract_file: None,
         },
         &rpc,
         Some((&hot_wf, &hot_pass)),
@@ -256,6 +257,7 @@ fn full_agent_vault_lifecycle_with_prompt_injection_and_cold_recovery() {
             human_approved: false,
             retry_pending: false,
             enforce_tripwire: true,
+            contract_file: None,
         },
         &rpc,
         None,
@@ -284,6 +286,7 @@ fn full_agent_vault_lifecycle_with_prompt_injection_and_cold_recovery() {
             human_approved: false,
             retry_pending: false,
             enforce_tripwire: false,
+            contract_file: None,
         },
         &rpc,
         Some((&hot_wf, &hot_pass)),
@@ -303,6 +306,7 @@ fn full_agent_vault_lifecycle_with_prompt_injection_and_cold_recovery() {
             human_approved: false,
             retry_pending: false,
             enforce_tripwire: false,
+            contract_file: None,
         },
         &rpc,
         Some((&hot_wf, &hot_pass)),
@@ -322,6 +326,7 @@ fn full_agent_vault_lifecycle_with_prompt_injection_and_cold_recovery() {
             human_approved: true,
             retry_pending: false,
             enforce_tripwire: false,
+            contract_file: None,
         },
         &rpc,
         Some((&hot_wf, &hot_pass)),
@@ -343,6 +348,7 @@ fn full_agent_vault_lifecycle_with_prompt_injection_and_cold_recovery() {
             human_approved: true,
             retry_pending: false,
             enforce_tripwire: false,
+            contract_file: None,
         },
         &rpc,
         Some((&hot_wf, &hot_pass)),
@@ -398,6 +404,7 @@ fn full_agent_vault_lifecycle_with_prompt_injection_and_cold_recovery() {
             human_approved: true,
             retry_pending: false,
             enforce_tripwire: false,
+            contract_file: None,
         },
         &rpc,
         Some((&hot_wf, &hot_pass)),
@@ -682,6 +689,7 @@ fn regression_c3_c5_h2_m6_security_fixes() {
             human_approved: false,
             retry_pending: false,
             enforce_tripwire: false,
+            contract_file: None,
         },
         &spoof_rpc,
         Some((&hot_wf, &hot_pass)),
@@ -703,6 +711,7 @@ fn regression_c3_c5_h2_m6_security_fixes() {
             human_approved: false,
             retry_pending: true,
             enforce_tripwire: false,
+            contract_file: None,
         },
         &inner,
         None,
@@ -772,4 +781,129 @@ fn paranoid_bunker_timelocked_vault_full_lifecycle() {
     let final_st = status_bunker(&bunker_path, Some(&node)).unwrap();
     assert!(final_st.closed);
     assert_eq!(final_st.balance_micronoid, 0);
+}
+
+#[test]
+fn escrow_and_subscription_full_lifecycle_v0_2() {
+    use noid_vault_cli::contracts::{
+        cancel_subscription, create_escrow, create_subscription, pull_subscription, settle_escrow,
+        status_escrow, status_subscription, CreateEscrowRequest, CreateSubRequest, EscrowState,
+        SubscriptionState,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let payer_pass = Passphrase::new("agent-payer-pass-123".into()).unwrap();
+    let prov_pass = Passphrase::new("vendor-provider-pass-456".into()).unwrap();
+    let payer_key = WalletKey::generate().unwrap();
+    let prov_key = WalletKey::generate().unwrap();
+    let payer_wf = WalletFile::seal_key("spending", &payer_key, &payer_pass, KdfParams::fast_for_tests()).unwrap();
+    let prov_wf = WalletFile::seal_key("spending", &prov_key, &prov_pass, KdfParams::fast_for_tests()).unwrap();
+
+    let node = MockParano1dNode::start(300_000);
+
+    // 1. AI Agent Escrow: create -> fund -> early refund blocked -> expiry reached -> payer reclaims 100%!
+    let escrow_path = dir.path().join("esc-1.escrow.json");
+    let esc = create_escrow(&CreateEscrowRequest {
+        escrow_path: escrow_path.clone(),
+        escrow_id: "esc-1".into(),
+        memo: "gpu-job-99".into(),
+        payer_address: payer_wf.address.clone(),
+        payee_address: prov_wf.address.clone(),
+        expiry_height: 300_120,
+        max_fee_micronoid: MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY,
+        allow_low_occupancy_fee: false,
+    })
+    .unwrap();
+    let esc_st = EscrowState::load(&escrow_path).unwrap();
+    node.fund_opening(&esc_st.opening_hex, &esc.root_address, 15_000_000);
+
+    // Early refund fails closed
+    assert!(settle_escrow(&escrow_path, &node, "refund", Some((&payer_wf, &payer_pass)), false).is_err());
+
+    // Advance to expiry -> payer reclaims cleanly!
+    node.set_tip(300_120);
+    let ref_rep = settle_escrow(&escrow_path, &node, "refund", Some((&payer_wf, &payer_pass)), false).unwrap();
+    assert!(ref_rep.ok);
+    node.mine_blocks(NOID_FINALITY_DEPTH);
+    let esc_final = status_escrow(&escrow_path, Some(&node)).unwrap();
+    assert!(esc_final.closed);
+    assert_eq!(esc_final.status_label, "refunded");
+
+    // 2. Consensus Subscription: SEPARATE payer & provider state files (C-2 regression test!)
+    // Provider pulls independently on provider_sub_path -> payer discovers successor automatically
+    // on payer_sub_path -> payer sweeps remainder at recover_at!
+    let payer_sub_path = dir.path().join("payer-sub-1.sub.json");
+    let prov_sub_path = dir.path().join("provider-sub-1.sub.json");
+    let sub = create_subscription(&CreateSubRequest {
+        sub_path: payer_sub_path.clone(),
+        sub_id: "sub-1".into(),
+        label: "Inference API".into(),
+        payer_address: payer_wf.address.clone(),
+        provider_address: prov_wf.address.clone(),
+        first_due_height: 300_200,
+        period_blocks: 288,
+        payment_micronoid: 5_000_000,
+        recover_at: 300_900,
+        max_fee_micronoid: MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY,
+        allow_low_occupancy_fee: false,
+    })
+    .unwrap();
+    // Provider keeps their own separate copy of the initial contract
+    std::fs::copy(&payer_sub_path, &prov_sub_path).unwrap();
+    let sub_st = SubscriptionState::load(&payer_sub_path).unwrap();
+    node.fund_opening(&sub_st.current_opening_hex, &sub.root_address, 20_000_000);
+
+    // Payer sees funded balance before provider pulls
+    let payer_before = status_subscription(&payer_sub_path, Some(&node)).unwrap();
+    assert_eq!(payer_before.balance_micronoid, 20_000_000);
+
+    // Provider pulls independently on prov_sub_path (payer's file is NOT touched!)
+    node.set_tip(300_200);
+    let pull = pull_subscription(&prov_sub_path, &node, (&prov_wf, &prov_pass)).unwrap();
+    assert!(pull.ok);
+    node.mine_blocks(NOID_FINALITY_DEPTH);
+
+    // C-2 check: payer runs status_subscription on its OWN stale file -> automatically discovers
+    // the successor UTXO mined at height 300_201 and advances claims_paid to 1!
+    let payer_after_pull = status_subscription(&payer_sub_path, Some(&node)).unwrap();
+    assert_eq!(payer_after_pull.claims_paid, 1);
+    assert!(payer_after_pull.balance_micronoid > 0);
+    assert!(!payer_after_pull.closed);
+
+    // Payer sweeps remainder at recover_at using its resynced state!
+    node.set_tip(300_900);
+    let cancel = cancel_subscription(&payer_sub_path, &node, Some((&payer_wf, &payer_pass)), false).unwrap();
+    assert!(cancel.ok);
+    node.mine_blocks(NOID_FINALITY_DEPTH);
+    let sub_closed = status_subscription(&payer_sub_path, Some(&node)).unwrap();
+    assert!(sub_closed.closed);
+    assert_eq!(sub_closed.balance_micronoid, 0);
+
+    // 3. C-3 check: verify_contract_funding_target enforces cold recovery_key payer custody!
+    let esc_cold_path = dir.path().join("esc-cold.escrow.json");
+    let esc_cold = create_escrow(&CreateEscrowRequest {
+        escrow_path: esc_cold_path.clone(),
+        escrow_id: "esc-cold".into(),
+        memo: "cold-custody-escrow".into(),
+        payer_address: payer_wf.address.clone(),
+        payee_address: prov_wf.address.clone(),
+        expiry_height: 301_500,
+        max_fee_micronoid: MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY,
+        allow_low_occupancy_fee: false,
+    })
+    .unwrap();
+    let verified_payee = noid_vault_cli::contracts::verify_contract_funding_target(
+        &esc_cold_path,
+        &esc_cold.root_address,
+        &payer_wf.address,
+    )
+    .unwrap();
+    assert_eq!(verified_payee, prov_wf.address);
+    // Rejects mismatched recovery_key (e.g. hot spending key instead of cold recovery key!)
+    assert!(noid_vault_cli::contracts::verify_contract_funding_target(
+        &esc_cold_path,
+        &esc_cold.root_address,
+        &prov_wf.address,
+    )
+    .is_err());
 }

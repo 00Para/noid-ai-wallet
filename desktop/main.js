@@ -150,7 +150,9 @@ function createMainWindow(guard, { show = true } = {}) {
   return win;
 }
 
-if (process.argv.includes("--ui-smoke")) {
+const IS_UI_SMOKE = !app.isPackaged && process.argv.includes("--ui-smoke");
+
+if (IS_UI_SMOKE) {
   const os = require("os");
   const idx = process.argv.indexOf("--smoke-data-dir");
   const smokeDir =
@@ -189,7 +191,12 @@ if (process.argv.includes("--self-test")) {
     registerStaticProtocol(ses);
 
     function assertMainSender(event) {
-      if (!mainWin || mainWin.isDestroyed() || event.sender !== mainWin.webContents) {
+      if (
+        !mainWin ||
+        mainWin.isDestroyed() ||
+        event.sender !== mainWin.webContents ||
+        (event.senderFrame && event.senderFrame !== mainWin.webContents.mainFrame)
+      ) {
         throw new Error("Unauthorized IPC sender");
       }
     }
@@ -253,6 +260,40 @@ if (process.argv.includes("--self-test")) {
       assertMainSender(e);
       return bridge.previewBunkerUnlock(validId(bunkerId));
     });
+    ipcMain.handle("wallet:create-escrow", (e, arg) => {
+      assertMainSender(e);
+      const o = safeObj(arg);
+      return bridge.createEscrowContract({ ...o, vaultId: validId(o.vaultId) });
+    });
+    ipcMain.handle("wallet:create-sub", (e, arg) => {
+      assertMainSender(e);
+      const o = safeObj(arg);
+      return bridge.createSubscriptionContract({ ...o, vaultId: validId(o.vaultId) });
+    });
+    ipcMain.handle("wallet:save-alerts", (e, arg) => {
+      assertMainSender(e);
+      return bridge.saveAlerts(safeObj(arg));
+    });
+    ipcMain.handle("wallet:test-alert", (e) => {
+      assertMainSender(e);
+      return bridge.sendTestAlert();
+    });
+
+    // Background Telegram 1-tap /freeze & /approve polling (every 6s when alerts enabled; non-fatal).
+    // H-3: Strict in-flight mutex prevents overlapping getUpdates races.
+    if (!IS_UI_SMOKE) {
+      let telegramPollInFlight = false;
+      setInterval(() => {
+        if (telegramPollInFlight) return;
+        telegramPollInFlight = true;
+        bridge
+          .pollTelegramOnce()
+          .catch(() => {})
+          .finally(() => {
+            telegramPollInFlight = false;
+          });
+      }, 6000);
+    }
     ipcMain.handle("wallet:copy-text", (e, text) => {
       assertMainSender(e);
       clipboard.writeText(String(text || "").slice(0, 16_384));
@@ -338,7 +379,7 @@ if (process.argv.includes("--self-test")) {
       return { ok: true };
     });
 
-    const uiSmoke = process.argv.includes("--ui-smoke");
+    const uiSmoke = IS_UI_SMOKE;
     mainWin = createMainWindow(guard, { show: !uiSmoke });
 
     if (uiSmoke) {

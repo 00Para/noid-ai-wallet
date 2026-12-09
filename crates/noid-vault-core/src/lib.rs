@@ -14,12 +14,21 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 pub mod bunker;
+pub mod contracts;
 pub mod mm_vault;
 
 pub use bunker::{
     build_paranoid_bunker, check_bunker_opening, check_bunker_params, prove_bunker_unlock,
     BunkerSanityReport, CompiledParanoidBunker, ParanoidBunkerParams, ProvenBunkerUnlock,
     PARANOID_BUNKER_KIND,
+};
+pub use contracts::{
+    build_escrow, build_subscription, check_escrow_opening, check_escrow_params,
+    check_subscription_opening, check_subscription_params, derive_subscription_successor,
+    prove_escrow_claim, prove_escrow_refund, prove_subscription_cancel, prove_subscription_pull,
+    subscription_counters, CompiledEscrow, CompiledSubscription, EscrowParams, EscrowSanityReport,
+    ProvenSubscriptionPull, ProvenTerminalCall, SubscriptionParams, SubscriptionSanityReport,
+    ESCROW_KIND, MAX_CONTRACT_FEE_CAP, SUBSCRIPTION_KIND,
 };
 
 pub use mm_vault::{

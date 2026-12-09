@@ -20,6 +20,12 @@ const {
 const { validateRpcEndpoints } = require("../../mcp/lib/remote");
 const { listPendingTickets, decideApprovalTicket } = require("../../mcp/lib/approval-bridge");
 const { generateClientSnippets } = require("../../mcp/lib/config-snippets");
+const {
+  readAlertsConfig,
+  saveAlertsConfig,
+  redactAlertsConfig,
+  createAlertClient,
+} = require("../../mcp/lib/alerts");
 const winacl = require("./winacl");
 
 const PARANO1D_BLOCK_TIME_SEC = 30;
@@ -104,15 +110,17 @@ function createDesktopBridge({
   const rootDir = path.resolve(dataDir);
   const vaultsDir = path.join(rootDir, "vaults");
   const bunkersDir = path.join(rootDir, "bunkers");
+  const contractsDir = path.join(rootDir, "contracts");
   const walletsDir = path.join(rootDir, "wallets");
   const backupsDir = path.join(rootDir, "backups");
   const approvalsDir = path.join(rootDir, "approvals");
   const settingsPath = path.join(rootDir, "settings.json");
+  const alertsConfigPath = path.join(rootDir, "alerts.json");
   const rpcFilePath = path.join(rootDir, "rpc-endpoints.json");
   const mcpHostConfigPath = path.join(rootDir, "mcp-host.json");
 
   function initDirs() {
-    for (const d of [rootDir, vaultsDir, bunkersDir, walletsDir, backupsDir, approvalsDir]) {
+    for (const d of [rootDir, vaultsDir, bunkersDir, contractsDir, walletsDir, backupsDir, approvalsDir]) {
       ensurePrivateDir(d);
     }
   }
@@ -255,6 +263,8 @@ function createDesktopBridge({
       rpcFile: settings.rpcUrls && settings.rpcUrls.length > 0 ? rpcFilePath : null,
       backupPath: backupFile(active),
       backupPassphraseFile: fs.existsSync(autoBakPassPath) ? autoBakPassPath : null,
+      contractsDir,
+      alertsConfigPath,
       approvalDir: approvalsDir,
       approvalTimeoutMs: 120_000,
     };
@@ -523,7 +533,299 @@ function createDesktopBridge({
       backupPath: backupFile(activeId),
       shardPool,
       bunkers: await listBunkers(settings),
+      contracts: await listContracts(settings, activeId),
+      alerts: (() => {
+        try {
+          return redactAlertsConfig(readAlertsConfig(alertsConfigPath));
+        } catch {
+          return {
+            enabled: false,
+            hasTelegramBotToken: false,
+            telegramChatId: "",
+            hasWebhookUrl: false,
+            webhookHost: "",
+            notifyOnSpend: true,
+            notifyOnBlocked: true,
+            notifyOnApproval: true,
+            configError: "Alerts config unreadable; re-save to repair.",
+          };
+        }
+      })(),
     };
+  }
+
+  function contractsDirFor(vaultId) {
+    const safeId = validateVaultId(vaultId);
+    const dir = path.join(contractsDir, safeId);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      const st = fs.lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error("Refusing symlink contracts directory");
+      }
+      if (typeof process.getuid === "function" && st.uid === process.getuid() && (st.mode & 0o077) !== 0) {
+        fs.chmodSync(dir, 0o700);
+      }
+    }
+    return dir;
+  }
+
+  async function listContracts(settingsOverride, vaultId) {
+    initDirs();
+    if (!vaultId) return { escrows: [], subscriptions: [] };
+    const settings = settingsOverride || loadSettings();
+    const hasRpc = settings.rpcUrls && settings.rpcUrls.length > 0;
+    const rpcArgs = hasRpc ? ["--noid-rpc-file", ensureRpcFile(settings)] : [];
+    const escrows = [];
+    const subscriptions = [];
+    const scopedDir = contractsDirFor(vaultId);
+
+    for (const name of fs.readdirSync(scopedDir).sort()) {
+      const fp = path.join(scopedDir, name);
+      if (name.endsWith(".escrow.json")) {
+        let st = null;
+        try {
+          st = hasRpc
+            ? await runCli(cliPath, ["escrow", "status", "--escrow", fp, ...rpcArgs])
+            : await runCli(cliPath, ["escrow", "status", "--escrow", fp]);
+        } catch {
+          try {
+            st = await runCli(cliPath, ["escrow", "status", "--escrow", fp]);
+          } catch {
+            continue;
+          }
+        }
+        escrows.push({
+          ...st,
+          balance_noid: formatMicroToNoid(st.balance_micronoid),
+          approx_time_until_refund: formatApproxBlocksTime(st.blocks_until_refund, PARANO1D_BLOCK_TIME_SEC),
+        });
+      } else if (name.endsWith(".sub.json")) {
+        let st = null;
+        try {
+          st = hasRpc
+            ? await runCli(cliPath, ["sub", "status", "--sub", fp, ...rpcArgs])
+            : await runCli(cliPath, ["sub", "status", "--sub", fp]);
+        } catch {
+          try {
+            st = await runCli(cliPath, ["sub", "status", "--sub", fp]);
+          } catch {
+            continue;
+          }
+        }
+        subscriptions.push({
+          ...st,
+          payment_noid: formatMicroToNoid(st.payment_micronoid),
+          balance_noid: formatMicroToNoid(st.balance_micronoid),
+          approx_period: formatApproxBlocksTime(st.period_blocks, PARANO1D_BLOCK_TIME_SEC),
+          approx_time_until_cancel: formatApproxBlocksTime(st.blocks_until_cancel, PARANO1D_BLOCK_TIME_SEC),
+        });
+      }
+    }
+    return { escrows, subscriptions };
+  }
+
+  async function createEscrowContract({ vaultId, payeeAddress, expiryBlocks = 120, memo = "" }) {
+    initDirs();
+    const safeId = validateVaultId(vaultId);
+    const settings = loadSettings();
+    const hasRpc = settings.rpcUrls && settings.rpcUrls.length > 0;
+    const rpcArgs = hasRpc ? ["--noid-rpc-file", ensureRpcFile(settings)] : [];
+    let st;
+    try {
+      st = hasRpc
+        ? await runCli(cliPath, ["status", "--vault", vaultFile(safeId), ...rpcArgs])
+        : await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
+    } catch {
+      st = await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
+    }
+    const blocks = Number(expiryBlocks);
+    if (!Number.isInteger(blocks) || blocks < 20 || blocks > 259_200) {
+      throw new Error("Expiry blocks must be between 20 and 259200");
+    }
+    const tip = Number(st.current_tip || st.start_height || 300_000);
+    const expiryHeight = tip + blocks;
+    if (!Number.isSafeInteger(expiryHeight) || expiryHeight <= 279_370) {
+      throw new Error("Invalid escrow expiry height");
+    }
+    const escrowId = `esc-${crypto.randomBytes(8).toString("hex")}`;
+    const fp = path.join(contractsDirFor(safeId), `${escrowId}.escrow.json`);
+    return runCli(cliPath, [
+      "escrow",
+      "create",
+      "--escrow",
+      fp,
+      "--escrow-id",
+      escrowId,
+      "--memo",
+      String(memo || "Agent Escrow").slice(0, 128),
+      "--payer-address",
+      // C-1: Bind refund custody strictly to cold recovery_key (never ephemeral hot spending_key!).
+      st.recovery_key,
+      "--payee-address",
+      String(payeeAddress || "").trim(),
+      "--expiry-height",
+      String(expiryHeight),
+    ]);
+  }
+
+  async function createSubscriptionContract({ vaultId, providerAddress, paymentNoid, periodBlocks = 2880, periods = 4, label = "AI Subscription" }) {
+    initDirs();
+    const safeId = validateVaultId(vaultId);
+    const settings = loadSettings();
+    const hasRpc = settings.rpcUrls && settings.rpcUrls.length > 0;
+    const rpcArgs = hasRpc ? ["--noid-rpc-file", ensureRpcFile(settings)] : [];
+    let st;
+    try {
+      st = hasRpc
+        ? await runCli(cliPath, ["status", "--vault", vaultFile(safeId), ...rpcArgs])
+        : await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
+    } catch {
+      st = await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
+    }
+    const pBlocks = Number(periodBlocks);
+    const pCount = Number(periods);
+    if (
+      !Number.isInteger(pBlocks) ||
+      pBlocks < 18 ||
+      pBlocks > 259_200 ||
+      !Number.isInteger(pCount) ||
+      pCount < 1 ||
+      pCount > 52
+    ) {
+      throw new Error("Invalid subscription period (18..259200 blocks) or cycle count (1..52)");
+    }
+    const payMicro = parseNoidToMicro(paymentNoid);
+    const tip = Number(st.current_tip || st.start_height || 300_000);
+    const firstDue = tip + 20;
+    const recoverAt = firstDue + pBlocks * pCount + 18;
+    if (!Number.isSafeInteger(recoverAt) || firstDue <= 279_370) {
+      throw new Error("Subscription schedule exceeds safe block height bounds");
+    }
+    const subId = `sub-${crypto.randomBytes(8).toString("hex")}`;
+    const fp = path.join(contractsDirFor(safeId), `${subId}.sub.json`);
+    return runCli(cliPath, [
+      "sub",
+      "create",
+      "--sub",
+      fp,
+      "--sub-id",
+      subId,
+      "--label",
+      String(label || "AI Subscription").slice(0, 64),
+      "--payer-address",
+      // C-1: Bind cancel/recovery custody strictly to cold recovery_key!
+      st.recovery_key,
+      "--provider-address",
+      String(providerAddress || "").trim(),
+      "--first-due-height",
+      String(firstDue),
+      "--period-blocks",
+      String(pBlocks),
+      "--payment-micronoid",
+      payMicro,
+      "--recover-at",
+      String(recoverAt),
+    ]);
+  }
+
+  function saveAlerts(next) {
+    initDirs();
+    let existing;
+    try {
+      existing = readAlertsConfig(alertsConfigPath);
+    } catch {
+      existing = {
+        enabled: false,
+        telegramBotToken: null,
+        telegramChatId: null,
+        webhookUrl: null,
+        notifyOnSpend: true,
+        notifyOnBlocked: true,
+        notifyOnApproval: true,
+        lastUpdateId: 0,
+      };
+    }
+    // Preserve existing stored bot token AND webhook URL (which may contain Slack/Discord secrets)
+    // when user leaves those fields blank while editing other alert toggles.
+    const merged = {
+      ...existing,
+      enabled: Boolean(next && next.enabled),
+      telegramBotToken:
+        next && next.telegramBotToken && String(next.telegramBotToken).trim()
+          ? String(next.telegramBotToken).trim()
+          : next && next.clearBotToken
+          ? null
+          : existing.telegramBotToken,
+      telegramChatId: next && next.telegramChatId !== undefined ? String(next.telegramChatId).trim() || null : existing.telegramChatId,
+      webhookUrl:
+        next && next.webhookUrl && String(next.webhookUrl).trim()
+          ? String(next.webhookUrl).trim()
+          : next && next.clearWebhookUrl
+          ? null
+          : existing.webhookUrl,
+      notifyOnSpend: next ? next.notifyOnSpend !== false : true,
+      notifyOnBlocked: next ? next.notifyOnBlocked !== false : true,
+      notifyOnApproval: next ? next.notifyOnApproval !== false : true,
+      lastUpdateId: Math.max(
+        Number.isInteger(existing.lastUpdateId) ? existing.lastUpdateId : 0,
+        next && Number.isInteger(next.lastUpdateId) ? next.lastUpdateId : 0
+      ),
+    };
+    const saved = saveAlertsConfig(alertsConfigPath, merged);
+    return redactAlertsConfig(saved);
+  }
+
+  async function sendTestAlert() {
+    const client = createAlertClient(alertsConfigPath);
+    return client.sendAlert({
+      type: "test",
+      vault_id: loadSettings().activeVaultId || "noid-ai-wallet",
+      detail: "Test alert from NOID AI Wallet v0.2 — Instant mobile alerts & 1-tap Freeze are connected.",
+    });
+  }
+
+  async function pollTelegramOnce() {
+    const client = createAlertClient(alertsConfigPath);
+    return client.pollTelegramCommands({
+      onFreeze: async (targetVaultId) => {
+        const ids = listVaultIds();
+        if (targetVaultId && ids.includes(targetVaultId)) {
+          await setFreeze(targetVaultId, true);
+          return;
+        }
+        // H-3: Bare /freeze or unset activeVaultId freezes EVERY shard so no active vault escapes.
+        for (const id of ids) {
+          try {
+            await setFreeze(id, true);
+          } catch {
+            // continue freezing remaining shards
+          }
+        }
+      },
+      onPanic: async () => {
+        await triggerMasterPanic();
+      },
+      onStatus: async () => {
+        const dash = await getDashboardState();
+        if (!dash.hasVault) return "No vault configured yet.";
+        const st = dash.status;
+        return `Vault ${st.label}: ${st.balance_noid} NOID | Remaining budget: ${st.remaining_budget_noid}/${st.period_budget_noid} NOID | Frozen: ${st.frozen ? "YES" : "NO"}`;
+      },
+      onApprove: async (prefix, approve) => {
+        const pending = listPendingTickets(approvalsDir);
+        const matches = pending.filter((t) => t.id.startsWith(prefix));
+        if (matches.length === 0) return `No pending approval matching ${prefix}.`;
+        if (matches.length > 1) {
+          return `Ambiguous approval prefix ${prefix} (${matches.length} matches). Reply with the full ticket ID.`;
+        }
+        const match = matches[0];
+        decideApproval(match.id, approve);
+        return approve
+          ? `Approved ${match.amount_noid} NOID payment (#${prefix}).`
+          : `Rejected ${match.amount_noid} NOID payment (#${prefix}).`;
+      },
+    });
   }
 
   async function listBunkers(settingsOverride) {
@@ -557,34 +859,64 @@ function createDesktopBridge({
 
   /**
    * Master Panic Button (Instant 0-second Lockdown):
-   * - Freezes EVERY AI agent vault shard (`frozen: true`)
-   * - Immediately wipes all `.hot.pass` files from disk so autonomous MCP signing is severed at OS level
-   * - Leaves all `.vault.json`, `.no1dbackup`, and Cold Recovery Wallets 100% intact!
+   * - Freezes EVERY AI agent vault shard (`frozen: true`), resilient to per-shard errors (M-5)
+   * - Immediately wipes all `.hot.pass` files safely with O_NOFOLLOW (zero symlink following)
+   * - Emits mobile `master_panic` alert and leaves all `.vault.json`, `.no1dbackup`, and Cold Recovery Wallets 100% intact!
    */
   async function triggerMasterPanic() {
     initDirs();
     const ids = listVaultIds();
     const frozenVaults = [];
+    const errors = [];
     for (const id of ids) {
-      await runCli(cliPath, ["policy", "freeze", "--vault", vaultFile(id)]);
+      try {
+        await runCli(cliPath, ["policy", "freeze", "--vault", vaultFile(id)]);
+        frozenVaults.push(id);
+      } catch (e) {
+        errors.push({ vaultId: id, error: String(e && e.message ? e.message : e) });
+      }
       const hp = hotPassFileFor(id);
-      if (fs.existsSync(hp)) {
-        // Overwrite with zeros before unlinking.
-        try {
-          const sz = fs.statSync(hp).size;
-          fs.writeFileSync(hp, Buffer.alloc(Math.max(sz, 64), 0));
-        } catch {
-          // best effort
+      try {
+        const lst = fs.lstatSync(hp);
+        if (lst.isFile() && !lst.isSymbolicLink()) {
+          const fd = fs.openSync(hp, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0));
+          try {
+            const st = fs.fstatSync(fd);
+            if (st.isFile()) {
+              const zeros = Buffer.alloc(Math.max(st.size, 64), 0);
+              fs.writeSync(fd, zeros, 0, zeros.length, 0);
+              fs.fsyncSync(fd);
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
         }
         fs.unlinkSync(hp);
+      } catch (e) {
+        if (e && e.code !== "ENOENT") {
+          try {
+            fs.unlinkSync(hp);
+          } catch {
+            // ignore
+          }
+        }
       }
-      frozenVaults.push(id);
     }
     syncMcpHostConfig();
+    try {
+      const client = createAlertClient(alertsConfigPath);
+      await client.sendAlert({
+        type: "master_panic",
+        count: frozenVaults.length,
+      });
+    } catch {
+      // non-fatal
+    }
     return {
-      ok: true,
+      ok: errors.length === 0,
       frozenVaults,
       wipedHotSessions: frozenVaults.length,
+      ...(errors.length > 0 ? { errors } : {}),
     };
   }
 
@@ -764,7 +1096,7 @@ function createDesktopBridge({
   }
 
   return {
-    paths: { rootDir, vaultsDir, bunkersDir, walletsDir, backupsDir, approvalsDir, rpcFilePath, mcpHostConfigPath },
+    paths: { rootDir, vaultsDir, bunkersDir, contractsDir, walletsDir, backupsDir, approvalsDir, rpcFilePath, alertsConfigPath, mcpHostConfigPath },
     loadSettings,
     saveSettings,
     listVaultIds,
@@ -781,6 +1113,11 @@ function createDesktopBridge({
     triggerMasterPanic,
     createParanoidBunker,
     previewBunkerUnlock,
+    createEscrowContract,
+    createSubscriptionContract,
+    saveAlerts,
+    sendTestAlert,
+    pollTelegramOnce,
   };
 }
 

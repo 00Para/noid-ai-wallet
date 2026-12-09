@@ -71,6 +71,15 @@ h1 {
 .qr-box svg {
   width: 100%;
   height: 100%;
+  display: block;
+}
+
+.qr-bg {
+  fill: #ffffff;
+}
+
+.qr-fg {
+  fill: #000000;
 }
 
 .mono-box {

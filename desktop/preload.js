@@ -22,4 +22,8 @@ contextBridge.exposeInMainWorld("noidWallet", Object.freeze({
   triggerMasterPanic: () => ipcRenderer.invoke("wallet:master-panic"),
   createParanoidBunker: (req) => ipcRenderer.invoke("wallet:create-bunker", req),
   previewBunkerUnlock: (bunkerId) => ipcRenderer.invoke("wallet:preview-bunker-unlock", String(bunkerId || "")),
+  createEscrow: (req) => ipcRenderer.invoke("wallet:create-escrow", req),
+  createSubscription: (req) => ipcRenderer.invoke("wallet:create-sub", req),
+  saveAlerts: (cfg) => ipcRenderer.invoke("wallet:save-alerts", cfg),
+  sendTestAlert: () => ipcRenderer.invoke("wallet:test-alert"),
 }));
