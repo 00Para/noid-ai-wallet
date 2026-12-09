@@ -1176,6 +1176,59 @@ select.compact-select {
   gap: 10px;
 }
 
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.chip-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.quick-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--rule-2);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.quick-chip:hover {
+  color: var(--text);
+  border-color: var(--edge);
+}
+
+.quick-chip.active {
+  background: var(--safe-bg);
+  border-color: var(--safe);
+  color: var(--safe);
+}
+
+.calc-strip {
+  padding: 8px 11px;
+  background: var(--panel-alt);
+  border: 1px solid var(--rule);
+  border-left: 2px solid var(--safe);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--quiet);
+  margin-bottom: 10px;
+}
+
+.calc-strip.amber {
+  border-left-color: var(--due);
+  color: var(--due);
+}
+
 .row {
   display: flex;
   align-items: center;

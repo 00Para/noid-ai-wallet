@@ -159,9 +159,24 @@ function parseArgs(argv) {
 
 function resolveDefaultCli() {
   const bin = process.platform === "win32" ? "noid-vault-cli.exe" : "noid-vault-cli";
-  const rel = path.resolve(__dirname, "..", "target", "release", bin);
-  const dbg = path.resolve(__dirname, "..", "target", "debug", bin);
-  return fs.existsSync(rel) ? rel : dbg;
+  const candidates = [
+    path.resolve(__dirname, "..", "target", "release", bin),
+    path.resolve(__dirname, "..", "bin", bin),
+    path.resolve(__dirname, "..", "target", "debug", bin),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+function defaultRpcsFromEnv() {
+  const raw = String(process.env.NOID_DEFAULT_RPCS || "").trim();
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 async function runBootstrap(opts) {
@@ -181,9 +196,12 @@ async function runBootstrap(opts) {
     throw new Error(`Vault '${vaultId}' already exists in ${opts.dataDir}; refusing to overwrite.`);
   }
 
+  const effectiveRpcs =
+    opts.rpcs && opts.rpcs.length > 0 ? opts.rpcs : defaultRpcsFromEnv();
+
   let startHeight = opts.startHeight;
-  if (!startHeight && opts.rpcs && opts.rpcs.length > 0) {
-    startHeight = await queryTipHeight(opts.rpcs[0]);
+  if (!startHeight && effectiveRpcs.length > 0) {
+    startHeight = await queryTipHeight(effectiveRpcs[0]);
   }
   if (!Number.isInteger(startHeight) || startHeight < MIN_V2_1_HEIGHT) {
     throw new Error(
@@ -223,11 +241,11 @@ async function runBootstrap(opts) {
   });
 
   // Defer RPC settings persistence until AFTER vault creation succeeds (preserving existing settings on failure).
-  if (opts.rpcs && opts.rpcs.length > 0) {
+  if (effectiveRpcs.length > 0) {
     const existingSettings = bridge.loadSettings();
     bridge.saveSettings({
       ...existingSettings,
-      rpcUrls: opts.rpcs,
+      rpcUrls: effectiveRpcs,
       activeVaultId: created.vaultId,
     });
   }

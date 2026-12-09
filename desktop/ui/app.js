@@ -70,20 +70,75 @@
     $("step-chip-2").classList.toggle("active", step === 2);
   }
 
-  function updateSetupSpecPreview() {
+  function daysHoursToBlocks(daysRaw, hoursRaw, minBlocks = 20) {
+    const d = Math.max(0, Math.floor(Number(daysRaw) || 0));
+    const h = Math.max(0, Math.floor(Number(hoursRaw) || 0));
+    const total = d * 2880 + h * 120;
+    return Math.max(minBlocks, total);
+  }
+
+  function resolveCustomCadenceBlocks() {
+    const val = Math.max(1, Math.floor(Number($("f-cadence-val").value) || 1));
+    const unit = $("f-cadence-unit").value;
+    if (unit === "days") return val * 2880;
+    if (unit === "hours") return val * 120;
+    return Math.max(18, val);
+  }
+
+  function updateSetupSpecPreview(syncLifetimeToRecover = false) {
+    if (!$("custom-cadence-row").classList.contains("hidden")) {
+      selectedPeriodBlocks = resolveCustomCadenceBlocks();
+    }
     const budget = ($("f-budget").value || "0").trim();
     const reserve = ($("f-reserve").value || "0").trim();
     const startH = Number($("f-start-height").value) || 300000;
-    const recH = Number($("f-recover-at").value) || startH + 86400;
+    const lifeDays = Math.max(1, Math.min(3650, Math.floor(Number($("f-lifetime-days").value) || 30)));
+    if (syncLifetimeToRecover) {
+      $("f-recover-at").value = String(startH + lifeDays * 2880);
+    }
+    const recH = Number($("f-recover-at").value) || startH + lifeDays * 2880;
     const recDelta = Math.max(0, recH - startH);
     const cadLabel = formatBlocksApprox(selectedPeriodBlocks);
 
+    $("f-lifetime-hint").textContent = `${formatBlocksApprox(recDelta)} · +${recDelta.toLocaleString()} blk`;
     $("spec-cap").textContent = budget || "0";
     $("spec-reserve").textContent = reserve || "0";
     $("spec-cadence").textContent = cadLabel;
     $("spec-recover").textContent = `Block ${recH.toLocaleString()} (~${formatBlocksApprox(recDelta)})`;
     $("setup-l1-hint").textContent =
       `Period: ${selectedPeriodBlocks.toLocaleString()} blocks (~${cadLabel}) · Recovery: +${recDelta.toLocaleString()} blocks (~${formatBlocksApprox(recDelta)})`;
+  }
+
+  function updateBunkerPreview() {
+    const d = Math.max(0, Math.floor(Number($("b-days").value) || 0));
+    const h = Math.max(0, Math.floor(Number($("b-hours").value) || 0));
+    const blocks = daysHoursToBlocks(d, h, 20);
+    const tip = (currentState && currentState.status && currentState.status.current_tip) || 300000;
+    const unlockH = tip + blocks;
+    $("b-lock-preview").textContent =
+      `LOCK: ${d}d ${h}h (${blocks.toLocaleString()} blocks) · UNLOCKS AT #${unlockH.toLocaleString()} · ZERO EARLY EXIT`;
+  }
+
+  function updateEscrowPreview() {
+    const d = Math.max(0, Math.floor(Number($("esc-days").value) || 0));
+    const h = Math.max(0, Math.floor(Number($("esc-hours").value) || 0));
+    const blocks = Math.min(259200, daysHoursToBlocks(d, h, 20));
+    $("esc-preview").textContent =
+      `EXPIRES IN ${d > 0 ? `${d}d ` : ""}${h}h (${blocks.toLocaleString()} blocks) · COLD REFUND UNLOCKS AFTER EXPIRY`;
+  }
+
+  function updateSubPreview() {
+    const d = Math.max(0, Math.floor(Number($("sub-days").value) || 0));
+    const h = Math.max(0, Math.floor(Number($("sub-hours").value) || 0));
+    const pBlocks = Math.min(259200, daysHoursToBlocks(d, h, 18));
+    const cycles = Math.max(1, Math.min(52, Math.floor(Number($("sub-cycles").value) || 1)));
+    const rate = parseFloat($("sub-rate").value);
+    const feeNoid = (cycles + 1) * 0.0265;
+    const totalStr = Number.isFinite(rate) && rate > 0
+      ? `${(rate * cycles + feeNoid).toFixed(4).replace(/\.?0+$/, "")} NOID`
+      : "—";
+    $("sub-preview").textContent =
+      `TOTAL PREFUND: ${totalStr} (${cycles} × ${$("sub-rate").value || "0"} + ${feeNoid.toFixed(4)} L1 fees) · ${pBlocks.toLocaleString()} blk/cycle`;
   }
 
   function renderQrInto(container, text) {
@@ -580,12 +635,14 @@
 
     const activeEl = document.activeElement;
     const editingPolicy =
+      activeEl === $("p-max-single") ||
       activeEl === $("p-threshold") ||
       activeEl === $("p-allowlist") ||
       activeEl === $("p-require-al") ||
       activeEl === $("p-auto-freeze");
     if (!editingPolicy) {
       const pol = st.policy || {};
+      $("p-max-single").value = pol.max_single_pay_noid || "";
       $("p-threshold").value = pol.approval_threshold_noid || "";
       $("p-allowlist").value = (pol.recipient_allowlist || []).join(", ");
       $("p-require-al").checked = Boolean(pol.require_allowlist);
@@ -662,10 +719,11 @@
       $("f-budget").value = p.budget;
       $("f-reserve").value = p.reserve;
       selectedPeriodBlocks = p.period;
+      $("custom-cadence-row").classList.add("hidden");
       $("cadence-group").querySelectorAll(".seg-btn").forEach((c) => {
         c.classList.toggle("active", Number(c.dataset.blocks) === p.period);
       });
-      updateSetupSpecPreview();
+      updateSetupSpecPreview(false);
     });
   });
 
@@ -673,13 +731,37 @@
     btn.addEventListener("click", () => {
       $("cadence-group").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
-      selectedPeriodBlocks = Number(btn.dataset.blocks) || 2880;
-      updateSetupSpecPreview();
+      if (btn.dataset.blocks === "custom") {
+        $("custom-cadence-row").classList.remove("hidden");
+        selectedPeriodBlocks = resolveCustomCadenceBlocks();
+      } else {
+        $("custom-cadence-row").classList.add("hidden");
+        selectedPeriodBlocks = Number(btn.dataset.blocks) || 2880;
+      }
+      updateSetupSpecPreview(false);
     });
   });
 
-  ["f-budget", "f-reserve", "f-start-height", "f-recover-at"].forEach((id) => {
-    $(id).addEventListener("input", updateSetupSpecPreview);
+  $("f-cadence-val").addEventListener("input", () => updateSetupSpecPreview(false));
+  $("f-cadence-unit").addEventListener("change", () => updateSetupSpecPreview(false));
+
+  $("lifetime-chips").querySelectorAll(".quick-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("lifetime-chips").querySelectorAll(".quick-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("f-lifetime-days").value = btn.dataset.days;
+      updateSetupSpecPreview(true);
+    });
+  });
+  $("f-lifetime-days").addEventListener("input", () => {
+    $("lifetime-chips").querySelectorAll(".quick-chip").forEach((b) => {
+      b.classList.toggle("active", b.dataset.days === $("f-lifetime-days").value);
+    });
+    updateSetupSpecPreview(true);
+  });
+  $("f-start-height").addEventListener("input", () => updateSetupSpecPreview(true));
+  ["f-budget", "f-reserve", "f-recover-at"].forEach((id) => {
+    $(id).addEventListener("input", () => updateSetupSpecPreview(false));
   });
 
   $("custody-mode-tabs").querySelectorAll(".seg-btn").forEach((btn) => {
@@ -935,6 +1017,7 @@
         requireAllowlist: $("p-require-al").checked,
         autoFreezeOnViolation: $("p-auto-freeze").checked,
         allowlist,
+        maxSinglePayNoid: $("p-max-single").value.trim(),
         approvalThresholdNoid: $("p-threshold").value.trim(),
       });
       showToast("Host guardrails saved.");
@@ -944,14 +1027,31 @@
     }
   });
 
-  // Escrows & Subscriptions
+  // Escrows & Subscriptions (Quick Chips + Exact Custom Days/Hours)
+  $("esc-chips").querySelectorAll(".quick-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("esc-chips").querySelectorAll(".quick-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("esc-days").value = btn.dataset.days;
+      $("esc-hours").value = btn.dataset.hours;
+      updateEscrowPreview();
+    });
+  });
+  ["esc-days", "esc-hours"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      $("esc-chips").querySelectorAll(".quick-chip").forEach((b) => b.classList.remove("active"));
+      updateEscrowPreview();
+    });
+  });
+
   $("btn-create-escrow").addEventListener("click", async () => {
     if (!currentState) return;
     try {
+      const expiryBlocks = Math.min(259200, daysHoursToBlocks($("esc-days").value, $("esc-hours").value, 20));
       const rep = await api.createEscrow({
         vaultId: currentState.activeVaultId,
         payeeAddress: $("esc-payee").value.trim(),
-        expiryBlocks: Number($("esc-blocks").value),
+        expiryBlocks,
         memo: $("esc-memo").value.trim(),
       });
       $("esc-payee").value = "";
@@ -964,14 +1064,33 @@
     }
   });
 
+  $("sub-chips").querySelectorAll(".quick-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("sub-chips").querySelectorAll(".quick-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("sub-days").value = btn.dataset.days;
+      $("sub-hours").value = btn.dataset.hours;
+      updateSubPreview();
+    });
+  });
+  ["sub-days", "sub-hours", "sub-rate", "sub-cycles"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      if (id === "sub-days" || id === "sub-hours") {
+        $("sub-chips").querySelectorAll(".quick-chip").forEach((b) => b.classList.remove("active"));
+      }
+      updateSubPreview();
+    });
+  });
+
   $("btn-create-sub").addEventListener("click", async () => {
     if (!currentState) return;
     try {
+      const periodBlocks = Math.min(259200, daysHoursToBlocks($("sub-days").value, $("sub-hours").value, 18));
       const rep = await api.createSubscription({
         vaultId: currentState.activeVaultId,
         providerAddress: $("sub-provider").value.trim(),
         paymentNoid: $("sub-rate").value.trim(),
-        periodBlocks: Number($("sub-period").value),
+        periodBlocks,
         periods: Number($("sub-cycles").value),
         label: $("sub-label").value.trim(),
       });
@@ -1014,11 +1133,28 @@
     }
   });
 
-  // Paranoid Mode modal (H-5: always sync cold owner address from active vault)
+  // Paranoid Mode modal (H-5: always sync cold owner address + live custom duration preview)
+  $("bunker-chips").querySelectorAll(".quick-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("bunker-chips").querySelectorAll(".quick-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("b-days").value = btn.dataset.days;
+      $("b-hours").value = btn.dataset.hours;
+      updateBunkerPreview();
+    });
+  });
+  ["b-days", "b-hours"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      $("bunker-chips").querySelectorAll(".quick-chip").forEach((b) => b.classList.remove("active"));
+      updateBunkerPreview();
+    });
+  });
+
   $("btn-paranoid").addEventListener("click", () => {
     if (currentState && currentState.status && currentState.status.recovery_key) {
       $("b-owner").value = currentState.status.recovery_key;
     }
+    updateBunkerPreview();
     $("modal-paranoid").classList.remove("hidden");
   });
 
@@ -1040,7 +1176,8 @@
     btn.disabled = true;
     try {
       const tip = (currentState && currentState.status && currentState.status.current_tip) || 300000;
-      const unlockHeight = tip + Number($("b-duration").value);
+      const lockBlocks = daysHoursToBlocks($("b-days").value, $("b-hours").value, 20);
+      const unlockHeight = tip + lockBlocks;
       const created = await api.createParanoidBunker({
         label: $("b-label").value.trim(),
         ownerAddress: $("b-owner").value.trim(),
@@ -1107,7 +1244,9 @@
   });
   $("btn-refresh").addEventListener("click", () => refresh());
 
-  updateSetupSpecPreview();
+  updateSetupSpecPreview(true);
+  updateEscrowPreview();
+  updateSubPreview();
   refresh();
   setInterval(() => refresh(), 8000);
 })();

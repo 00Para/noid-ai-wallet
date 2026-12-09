@@ -546,6 +546,10 @@ function createDesktopBridge({
                 status.policy.approval_threshold_micronoid != null
                   ? formatMicroToNoid(status.policy.approval_threshold_micronoid)
                   : "",
+              max_single_pay_noid:
+                status.policy.max_single_pay_micronoid != null
+                  ? formatMicroToNoid(status.policy.max_single_pay_micronoid)
+                  : "",
             }
           : status.policy,
         pending_tx: pendingTxFormatted,

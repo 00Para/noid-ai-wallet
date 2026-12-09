@@ -94,7 +94,23 @@
                     <button type="button" class="seg-btn" data-blocks="120">1H</button>
                     <button type="button" class="seg-btn active" data-blocks="2880">24H</button>
                     <button type="button" class="seg-btn" data-blocks="20160">7D</button>
+                    <button type="button" class="seg-btn" data-blocks="custom">Custom</button>
                   </div>
+                </div>
+              </div>
+
+              <div id="custom-cadence-row" class="grid-2 hidden">
+                <div class="field">
+                  <label for="f-cadence-val"><span>Custom Cadence Value</span></label>
+                  <input type="number" id="f-cadence-val" class="mono" value="12" min="1" max="8760">
+                </div>
+                <div class="field">
+                  <label for="f-cadence-unit"><span>Cadence Unit</span></label>
+                  <select id="f-cadence-unit" class="mono">
+                    <option value="hours" selected>Hours (120 blk/hr)</option>
+                    <option value="days">Days (2,880 blk/day)</option>
+                    <option value="blocks">Exact Blocks (~30s)</option>
+                  </select>
                 </div>
               </div>
 
@@ -111,6 +127,25 @@
                   <div class="unit-box">
                     <input type="text" id="f-reserve" value="10" required>
                     <span class="unit-tag">NOID</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="f-lifetime-days">
+                  <span>Vault Lifetime / Cold Recovery Window (Custom Days)</span>
+                  <span class="c-safe" id="f-lifetime-hint">30d · +86,400 blk</span>
+                </label>
+                <div class="row">
+                  <div class="chip-strip" id="lifetime-chips">
+                    <button type="button" class="quick-chip" data-days="7">7D</button>
+                    <button type="button" class="quick-chip active" data-days="30">30D</button>
+                    <button type="button" class="quick-chip" data-days="90">90D</button>
+                    <button type="button" class="quick-chip" data-days="365">1Y</button>
+                  </div>
+                  <div class="unit-box">
+                    <input type="number" id="f-lifetime-days" value="30" min="1" max="3650" required>
+                    <span class="unit-tag">DAYS</span>
                   </div>
                 </div>
               </div>
@@ -385,13 +420,17 @@
               <div class="panel-pad">
                 <div class="grid-2">
                   <div class="field">
+                    <label for="p-max-single"><span>Max Single Tx (NOID)</span></label>
+                    <input type="text" id="p-max-single" class="mono" placeholder="Period cap">
+                  </div>
+                  <div class="field">
                     <label for="p-threshold"><span>Approval Above (NOID)</span></label>
                     <input type="text" id="p-threshold" class="mono" placeholder="Off">
                   </div>
-                  <div class="field">
-                    <label for="p-allowlist"><span>Allowlist (comma-sep)</span></label>
-                    <input type="text" id="p-allowlist" class="mono" placeholder="o1..., o1...">
-                  </div>
+                </div>
+                <div class="field">
+                  <label for="p-allowlist"><span>Recipient Allowlist (comma-separated o1... addresses)</span></label>
+                  <input type="text" id="p-allowlist" class="mono" placeholder="o1..., o1...">
                 </div>
 
                 <div class="toggle-row">
@@ -442,15 +481,30 @@
                   <label for="esc-payee"><span>Vendor / Counterparty Address</span></label>
                   <input type="text" id="esc-payee" class="mono" placeholder="o1... or noid1...">
                 </div>
-                <div class="grid-2">
-                  <div class="field">
-                    <label for="esc-blocks"><span>Expiry Window (Blocks)</span></label>
-                    <input type="number" id="esc-blocks" class="mono" value="120" min="20" max="259200">
+                <div class="field">
+                  <label><span>Expiry Window (Quick Pick or Exact Custom)</span></label>
+                  <div class="chip-strip" id="esc-chips">
+                    <button type="button" class="quick-chip active" data-days="0" data-hours="1">1H</button>
+                    <button type="button" class="quick-chip" data-days="0" data-hours="6">6H</button>
+                    <button type="button" class="quick-chip" data-days="1" data-hours="0">24H</button>
+                    <button type="button" class="quick-chip" data-days="7" data-hours="0">7D</button>
+                    <button type="button" class="quick-chip" data-days="30" data-hours="0">30D</button>
                   </div>
-                  <div class="field">
-                    <label for="esc-memo"><span>Reference / Job ID</span></label>
-                    <input type="text" id="esc-memo" placeholder="GPU batch #42">
+                  <div class="grid-2">
+                    <div class="unit-box">
+                      <input type="number" id="esc-days" value="0" min="0" max="90">
+                      <span class="unit-tag">DAYS</span>
+                    </div>
+                    <div class="unit-box">
+                      <input type="number" id="esc-hours" value="1" min="0" max="23">
+                      <span class="unit-tag">HRS</span>
+                    </div>
                   </div>
+                </div>
+                <div id="esc-preview" class="calc-strip">EXPIRES IN 1h (120 blocks) · COLD REFUND UNLOCKS AFTER EXPIRY</div>
+                <div class="field">
+                  <label for="esc-memo"><span>Reference / Job ID</span></label>
+                  <input type="text" id="esc-memo" placeholder="GPU batch #42">
                 </div>
                 <button type="button" class="btn-primary btn-full" id="btn-create-escrow">Deploy L1 Escrow Contract</button>
               </div>
@@ -472,23 +526,33 @@
                     <input type="text" id="sub-rate" class="mono" value="5">
                   </div>
                   <div class="field">
-                    <label for="sub-cycles"><span>Max Cycles</span></label>
+                    <label for="sub-cycles"><span>Max Cycles (1–52)</span></label>
                     <input type="number" id="sub-cycles" class="mono" value="4" min="1" max="52">
                   </div>
                 </div>
-                <div class="grid-2">
-                  <div class="field">
-                    <label for="sub-period"><span>Cycle Cadence</span></label>
-                    <select id="sub-period" class="mono">
-                      <option value="2880">Daily (2,880 blk)</option>
-                      <option value="20160">Weekly (20,160 blk)</option>
-                      <option value="86400">Monthly (86,400 blk)</option>
-                    </select>
+                <div class="field">
+                  <label><span>Cycle Cadence (Quick Pick or Exact Custom)</span></label>
+                  <div class="chip-strip" id="sub-chips">
+                    <button type="button" class="quick-chip active" data-days="1" data-hours="0">1D</button>
+                    <button type="button" class="quick-chip" data-days="7" data-hours="0">7D</button>
+                    <button type="button" class="quick-chip" data-days="14" data-hours="0">14D</button>
+                    <button type="button" class="quick-chip" data-days="30" data-hours="0">30D</button>
                   </div>
-                  <div class="field">
-                    <label for="sub-label"><span>Subscription Label</span></label>
-                    <input type="text" id="sub-label" value="Inference API">
+                  <div class="grid-2">
+                    <div class="unit-box">
+                      <input type="number" id="sub-days" value="1" min="0" max="90">
+                      <span class="unit-tag">DAYS</span>
+                    </div>
+                    <div class="unit-box">
+                      <input type="number" id="sub-hours" value="0" min="0" max="23">
+                      <span class="unit-tag">HRS</span>
+                    </div>
                   </div>
+                </div>
+                <div id="sub-preview" class="calc-strip">TOTAL PREFUND: 20.1325 NOID (4 × 5 NOID + 0.1325 NOID L1 fees) · 2,880 blk/cycle</div>
+                <div class="field">
+                  <label for="sub-label"><span>Subscription Label</span></label>
+                  <input type="text" id="sub-label" value="Inference API">
                 </div>
                 <button type="button" class="btn-primary btn-full" id="btn-create-sub">Deploy L1 Subscription</button>
               </div>
@@ -714,22 +778,32 @@
 
         <div class="modal-section">
           <div class="micro c-due mb-2">Paranoid Bunker (L1 timelocked_vault — Zero Early Exit)</div>
-          <p class="muted mb-2">Locks funds inside a native Parano1d L1 timelock. Nobody — not even you — can spend before the unlock block.</p>
-          <div class="grid-2">
-            <div class="field">
-              <label for="b-label"><span>Bunker Label</span></label>
-              <input type="text" id="b-label" value="7-Day Panic Lock">
+          <p class="muted mb-2">Locks funds inside a native Parano1d L1 timelock. Nobody — not even you — can spend before the exact unlock block.</p>
+          <div class="field">
+            <label for="b-label"><span>Bunker Label</span></label>
+            <input type="text" id="b-label" value="Custom Panic Lock">
+          </div>
+          <div class="field">
+            <label><span>Exact Lock Duration (Quick Pick or Custom Days / Hours)</span></label>
+            <div class="chip-strip" id="bunker-chips">
+              <button type="button" class="quick-chip" data-days="1" data-hours="0">1D</button>
+              <button type="button" class="quick-chip active" data-days="7" data-hours="0">7D</button>
+              <button type="button" class="quick-chip" data-days="30" data-hours="0">30D</button>
+              <button type="button" class="quick-chip" data-days="90" data-hours="0">90D</button>
+              <button type="button" class="quick-chip" data-days="365" data-hours="0">365D</button>
             </div>
-            <div class="field">
-              <label for="b-duration"><span>Lock Duration</span></label>
-              <select id="b-duration" class="mono">
-                <option value="2880">24 Hours (2,880 blk)</option>
-                <option value="20160" selected>7 Days (20,160 blk)</option>
-                <option value="86400">30 Days (86,400 blk)</option>
-                <option value="259200">90 Days (259,200 blk)</option>
-              </select>
+            <div class="grid-2">
+              <div class="unit-box">
+                <input type="number" id="b-days" value="7" min="0" max="3650">
+                <span class="unit-tag">DAYS</span>
+              </div>
+              <div class="unit-box">
+                <input type="number" id="b-hours" value="0" min="0" max="23">
+                <span class="unit-tag">HRS</span>
+              </div>
             </div>
           </div>
+          <div id="b-lock-preview" class="calc-strip amber">LOCK: 7d 0h (20,160 blocks) · UNLOCKS AT #320,160 · ZERO EARLY EXIT</div>
           <div class="field">
             <label for="b-owner"><span>Cold Owner Address</span></label>
             <input type="text" id="b-owner" class="mono" placeholder="Auto-filled from cold recovery key">
