@@ -1,0 +1,20 @@
+# Replace __RPC_DOMAIN__ with e.g. rpc1.yourdomain.com
+# Install to /etc/caddy/Caddyfile
+
+__RPC_DOMAIN__ {
+	encode zstd gzip
+
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:9602 {
+		header_up X-Real-IP {remote_host}
+	}
+}

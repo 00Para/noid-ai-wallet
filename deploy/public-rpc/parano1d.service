@@ -1,0 +1,28 @@
+[Unit]
+Description=Parano1d L1 Verification Node (Public RPC Backend)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=parano1d
+Group=parano1d
+ExecStart=/usr/local/bin/parano1d --config /etc/parano1d/parano1d.toml
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=45
+LimitNOFILE=65536
+
+# Systemd sandboxing
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/parano1d
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

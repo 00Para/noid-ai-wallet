@@ -1,0 +1,32 @@
+[Unit]
+Description=NOID Public JSON-RPC Method-Allowlist Proxy
+Wants=network-online.target parano1d.service
+After=network-online.target parano1d.service
+
+[Service]
+Type=simple
+User=noidrpc
+Group=noidrpc
+Environment=BIND_HOST=127.0.0.1
+Environment=BIND_PORT=9602
+Environment=UPSTREAM_RPC=http://127.0.0.1:9601
+Environment=READ_RPM=180
+Environment=SUBMIT_RPM=15
+ExecStart=/usr/bin/node /opt/noid-rpc/rpc-proxy.js
+Restart=always
+RestartSec=3
+MemoryMax=256M
+LimitNOFILE=8192
+
+# Strict systemd sandboxing (read-only filesystem, loopback network only)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

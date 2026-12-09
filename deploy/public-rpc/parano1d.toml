@@ -1,0 +1,18 @@
+# Official Parano1d non-mining verification node config for public HTTPS RPC
+# Install to /etc/parano1d/parano1d.toml (owner root:parano1d, mode 0640)
+
+[network]
+listen = "0.0.0.0:9600"
+seeds = []
+
+[storage]
+backend = "mdbx"
+path = "/var/lib/parano1d"
+
+[rpc]
+# NEVER bind 0.0.0.0:9601 — all public traffic must pass through noid-rpc-proxy + Caddy TLS
+listen = "127.0.0.1:9601"
+
+[mining]
+enabled = false
+miner_address = ""
