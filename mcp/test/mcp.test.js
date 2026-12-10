@@ -330,14 +330,14 @@ describe("MCP protocol & Host Policy Daemon", () => {
                 { update_id: 12, message: { date: nowSec, from: { id: Number(OWNER_CHAT), is_bot: true }, chat: { id: Number(OWNER_CHAT) }, text: "/freeze" } },
                 // Stale replay (>120s old) -> MUST BE IGNORED!
                 { update_id: 13, message: { date: nowSec - 600, from: { id: Number(OWNER_CHAT) }, chat: { id: Number(OWNER_CHAT) }, text: "/freeze" } },
-                // Fresh authorized owner private-chat callback tap -> MUST FREEZE!
+                // Authorized owner callback tap on an alert sent 10 minutes ago -> MUST STILL FREEZE!
                 {
                   update_id: 14,
                   callback_query: {
                     id: "cb-1",
                     from: { id: Number(OWNER_CHAT), is_bot: false },
                     data: "freeze:agent-01",
-                    message: { date: nowSec, chat: { id: Number(OWNER_CHAT) } },
+                    message: { date: nowSec - 600, chat: { id: Number(OWNER_CHAT) } },
                   },
                 },
               ],

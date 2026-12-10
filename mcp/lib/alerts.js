@@ -450,8 +450,10 @@ function createAlertClient(configPath, deps = {}) {
       let msgDate = null;
       let rawCmd = "";
       let callbackId = null;
+      let isCallback = false;
 
       if (u.callback_query && u.callback_query.message && u.callback_query.message.chat) {
+        isCallback = true;
         chatId = String(u.callback_query.message.chat.id);
         fromId = u.callback_query.from ? String(u.callback_query.from.id) : null;
         fromIsBot = Boolean(u.callback_query.from && u.callback_query.from.is_bot);
@@ -469,14 +471,18 @@ function createAlertClient(configPath, deps = {}) {
         rawCmd = String(u.message.text || "").trim();
       }
 
-      // STRICT PRIVATE-CHAT AUTH: chat.id AND sender from.id must both equal configured owner ID,
-      // sender must not be a bot, and message must be fresh (<= 120s).
+      // STRICT PRIVATE-CHAT AUTH: chat.id AND sender from.id must both equal configured owner ID
+      // and sender must not be a bot. For text messages, enforce <= 120s freshness against
+      // first-poll backlog replay. For inline button taps (callback_query), Telegram's message.date
+      // is when the bot originally sent the alert (not when the owner tapped Freeze/Approve), so
+      // replay protection relies on lastUpdateId and approval tickets enforce their own expiry.
+      const staleTextMessage = !isCallback && Math.abs(nowSec - msgDate) > MAX_TELEGRAM_AGE_SEC;
       if (
         chatId !== cfg.telegramChatId ||
         fromId !== cfg.telegramChatId ||
         fromIsBot ||
         !rawCmd ||
-        Math.abs(nowSec - msgDate) > MAX_TELEGRAM_AGE_SEC
+        staleTextMessage
       ) {
         continue;
       }
