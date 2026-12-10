@@ -12,12 +12,17 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "[1/4] Publishing read-only static files to /var/www/no1dwallet..."
-rm -rf /var/www/no1dwallet
-install -d -m 0755 /var/www/no1dwallet
-cp -R "$SCRIPT_DIR/www/." /var/www/no1dwallet/
-chown -R root:root /var/www/no1dwallet
-find /var/www/no1dwallet -type d -exec chmod 0755 {} +
-find /var/www/no1dwallet -type f -exec chmod 0644 {} +
+rm -rf /var/www/no1dwallet.new /var/www/no1dwallet.old
+install -d -m 0755 /var/www/no1dwallet.new
+cp -R "$SCRIPT_DIR/www/." /var/www/no1dwallet.new/
+chown -R root:root /var/www/no1dwallet.new
+find /var/www/no1dwallet.new -type d -exec chmod 0755 {} +
+find /var/www/no1dwallet.new -type f -exec chmod 0644 {} +
+if [[ -d /var/www/no1dwallet ]]; then
+  mv /var/www/no1dwallet /var/www/no1dwallet.old
+fi
+mv /var/www/no1dwallet.new /var/www/no1dwallet
+rm -rf /var/www/no1dwallet.old
 
 echo "[2/4] Installing isolated Caddy site block (/etc/caddy/sites/no1dwallet-site.caddy)..."
 install -d -m 0755 /etc/caddy/sites

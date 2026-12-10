@@ -81,6 +81,29 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     // 3) Onboarding form uses novalidate so hidden Step 2 fields never block Step 1 Enter submission.
     const indexHtml = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
     assert.ok(indexHtml.includes('id="create-vault-form"') && indexHtml.includes("novalidate"));
+    assert.ok(indexHtml.includes('id="btn-setup-rpc-public"'));
+    // 4) Packaged macOS app flips strict Electron V1 security fuses and attaches strict entitlements + hardened runtime.
+    const afterPackSrc = fs.readFileSync(path.join(__dirname, "..", "build", "afterPack.js"), "utf8");
+    assert.ok(afterPackSrc.includes("RunAsNode]: false"));
+    assert.ok(afterPackSrc.includes("EnableNodeOptionsEnvironmentVariable]: false"));
+    assert.ok(afterPackSrc.includes("EnableNodeCliInspectArguments]: false"));
+    assert.ok(afterPackSrc.includes("EnableEmbeddedAsarIntegrityValidation]: true"));
+    assert.ok(afterPackSrc.includes("OnlyLoadAppFromAsar]: true"));
+    assert.ok(afterPackSrc.includes("GrantFileProtocolExtraPrivileges]: false"));
+    assert.ok(afterPackSrc.includes('"--options", "runtime"'));
+    assert.ok(afterPackSrc.includes("noid-vault-cli"));
+    assert.ok(afterPackSrc.includes("entitlements.mac.adhoc.plist"));
+    const adhocEnt = fs.readFileSync(path.join(__dirname, "..", "build", "entitlements.mac.adhoc.plist"), "utf8");
+    assert.ok(!adhocEnt.includes("allow-dyld-environment-variables"));
+    assert.ok(!adhocEnt.includes("get-task-allow"));
+    // 5) H-2 regression: server.json manifests must NOT advertise an unclaimed npm package name
+    for (const mf of [
+      path.join(REPO_ROOT, "mcp", "server.json"),
+      path.join(REPO_ROOT, "deploy", "site", "www", ".well-known", "mcp", "server.json"),
+    ]) {
+      const manifest = JSON.parse(fs.readFileSync(mf, "utf8"));
+      assert.equal(manifest.packages, undefined, `${mf} must not advertise unclaimed npm packages`);
+    }
   });
 });
 
@@ -98,6 +121,8 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
 
       const empty = await bridge.getDashboardState();
       assert.equal(empty.hasVault, false);
+      assert.equal(empty.nodeOnline, false);
+      assert.equal(empty.nodeTip, null);
 
       // C2: Refuses sharing cold recovery passphrase with backup passphrase!
       await assert.rejects(() =>
@@ -111,6 +136,43 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
           recoverAt: 386_400,
           recoveryPassphrase: "same-passphrase-1234",
           backupPassphrase: "same-passphrase-1234",
+        })
+      );
+
+      // M-1 + L-1: Refuses implausible startHeight (e.g. 9e15), periodBlocks < 18, and >3650-day recovery span!
+      await assert.rejects(() =>
+        bridge.createAgentVault({
+          vaultId: "bad-tip",
+          label: "Bad Tip",
+          budgetNoid: "50",
+          reserveNoid: "10",
+          startHeight: 9e15,
+          periodBlocks: 2880,
+          recoverAt: 9e15 + 86_400,
+          recoveryPassphrase: "cold-passphrase-1234",
+          backupPassphrase: "backup-passphrase-5678",
+        })
+      );
+      await assert.rejects(() =>
+        bridge.createAgentVault({
+          vaultId: "bad-period",
+          label: "Bad Period",
+          budgetNoid: "50",
+          reserveNoid: "10",
+          startHeight: 300_000,
+          periodBlocks: 5,
+          recoverAt: 386_400,
+          recoveryPassphrase: "cold-passphrase-1234",
+          backupPassphrase: "backup-passphrase-5678",
+        })
+      );
+      await assert.rejects(() =>
+        bridge.createParanoidBunker({
+          bunkerId: "bad-bunker",
+          label: "Bad Bunker",
+          ownerAddress: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+          unlockHeight: 9e15,
+          backupPassphrase: "backup-passphrase-5678",
         })
       );
 

@@ -1,16 +1,20 @@
 "use strict";
 /**
- * Standard MCP (Model Context Protocol) JSON-RPC 2.0 handler for NOID AI Wallet v0.2.
+ * Standard MCP (Model Context Protocol) JSON-RPC 2.0 handler for NOID AI Wallet v1.0.0.
  *
- * Exposes 8 autonomous, Parano1d L1 consensus-guarded tools:
+ * Exposes 12 autonomous, Parano1d L1 consensus-guarded tools:
  *   1. wallet_balance
  *   2. wallet_pay(to, amount_noid, memo?)
- *   3. wallet_receipts(limit?)
- *   4. wallet_escrow_create(payee, amount_noid, expiry_blocks?, memo?)
- *   5. wallet_escrow_refund(escrow_id)
- *   6. wallet_subscribe(provider, payment_noid, period_blocks?, periods?, label?)
- *   7. wallet_subscription_cancel(sub_id)
- *   8. wallet_contracts()
+ *   3. wallet_pay_invoice(invoice, max_total_noid?)
+ *   4. wallet_receive_address(amount_noid?, memo?, escrow_blocks?)
+ *   5. wallet_receipts(limit?)
+ *   6. wallet_escrow_create(payee, amount_noid, expiry_blocks?, memo?)
+ *   7. wallet_escrow_claim(escrow_id)
+ *   8. wallet_escrow_refund(escrow_id)
+ *   9. wallet_subscribe(provider, payment_noid, period_blocks?, periods?, label?)
+ *  10. wallet_subscription_pull(sub_id)
+ *  11. wallet_subscription_cancel(sub_id)
+ *  12. wallet_contracts()
  *
  * Security invariants:
  * - Unknown tools / malformed JSON-RPC fail closed.

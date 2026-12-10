@@ -18,11 +18,20 @@ const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
+const os = require("os");
 const path = require("path");
 
 const { createDesktopBridge } = require("../desktop/lib/bridge");
 const { generateClientSnippets } = require("./lib/config-snippets");
 const { sanitizeForLlm } = require("./lib/policy-daemon");
+const {
+  validateRpcEndpoints,
+  NOID_SKEW_MAX,
+  MIN_PERIOD_BLOCKS,
+  MAX_PERIOD_BLOCKS,
+  MAX_RECOVERY_SPAN_BLOCKS,
+  maxPlausibleTipHeight,
+} = require("./lib/remote");
 
 const MIN_V2_1_HEIGHT = 279_370;
 const DEFAULT_PUBLIC_RPCS = Object.freeze([
@@ -94,8 +103,9 @@ function queryTipHeight(rpcUrl) {
           try {
             const parsedJson = JSON.parse(Buffer.concat(chunks).toString("utf8"));
             const h = Number(parsedJson && parsedJson.result);
-            if (!Number.isInteger(h) || h < MIN_V2_1_HEIGHT) {
-              return reject(new Error("RPC returned invalid blockCount"));
+            const maxTip = maxPlausibleTipHeight();
+            if (!Number.isInteger(h) || h < MIN_V2_1_HEIGHT || h > maxTip) {
+              return reject(new Error(`RPC returned implausible blockCount (${h}; expected ${MIN_V2_1_HEIGHT}..${maxTip})`));
             }
             resolve(h);
           } catch (e) {
@@ -126,13 +136,20 @@ function parsePositiveInt(raw, flag) {
   return n;
 }
 
+function expandHomePath(p) {
+  if (typeof p === "string" && (p.startsWith("~/") || p.startsWith("~\\"))) {
+    return path.join(os.homedir(), p.slice(2));
+  }
+  return p;
+}
+
 function parseArgs(argv) {
   const out = {
     rpcs: [],
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--data-dir") out.dataDir = nextArg(argv, i++, a);
+    if (a === "--data-dir") out.dataDir = expandHomePath(nextArg(argv, i++, a));
     else if (a === "--vault-id") out.vaultId = nextArg(argv, i++, a);
     else if (a === "--label") out.label = nextArg(argv, i++, a);
     else if (a === "--recovery-key") out.recoveryKey = nextArg(argv, i++, a);
@@ -141,7 +158,7 @@ function parseArgs(argv) {
     else if (a === "--reserve-noid") out.reserveNoid = nextArg(argv, i++, a);
     else if (a === "--start-height") out.startHeight = parsePositiveInt(nextArg(argv, i++, a), a);
     else if (a === "--duration-days") out.durationDays = parsePositiveInt(nextArg(argv, i++, a), a);
-    else if (a === "--backup-passphrase-file") out.backupPassphraseFile = nextArg(argv, i++, a);
+    else if (a === "--backup-passphrase-file") out.backupPassphraseFile = expandHomePath(nextArg(argv, i++, a));
     else if (a === "--rpc") out.rpcs.push(nextArg(argv, i++, a));
     else if (a === "-h" || a === "--help") {
       process.stdout.write(
@@ -210,21 +227,45 @@ async function runBootstrap(opts) {
       ? []
       : [...DEFAULT_PUBLIC_RPCS];
 
+  // Fail closed on invalid RPC configs (e.g. single remote https://) BEFORE writing any vault files.
+  if (effectiveRpcs.length > 0) {
+    const rpcErr = validateRpcEndpoints(effectiveRpcs);
+    if (rpcErr) {
+      throw new Error(rpcErr);
+    }
+  }
+
   let startHeight = opts.startHeight;
   if (!startHeight && effectiveRpcs.length > 0) {
-    startHeight = await queryTipHeight(effectiveRpcs[0]);
+    const hA = await queryTipHeight(effectiveRpcs[0]);
+    if (effectiveRpcs.length === 2) {
+      const hB = await queryTipHeight(effectiveRpcs[1]);
+      if (Math.abs(hA - hB) > NOID_SKEW_MAX) {
+        throw new Error(`Dual-RPC tip skew too large (${hA} vs ${hB}); refusing start_height.`);
+      }
+      startHeight = Math.min(hA, hB);
+    } else {
+      startHeight = hA;
+    }
   }
-  if (!Number.isInteger(startHeight) || startHeight < MIN_V2_1_HEIGHT) {
+  const maxTip = maxPlausibleTipHeight();
+  if (!Number.isInteger(startHeight) || startHeight < MIN_V2_1_HEIGHT || startHeight > maxTip) {
     throw new Error(
-      "Missing --start-height <live_tip> (or reachable --rpc <url> to fetch live Parano1d tip height >= 279370)."
+      `Invalid --start-height (${startHeight}); expected integer in ${MIN_V2_1_HEIGHT}..${maxTip} (or reachable --rpc).`
     );
   }
   const periodBlocks = opts.periodBlocks || 2880;
+  if (!Number.isInteger(periodBlocks) || periodBlocks < MIN_PERIOD_BLOCKS || periodBlocks > MAX_PERIOD_BLOCKS) {
+    throw new Error(`--period-blocks must be between ${MIN_PERIOD_BLOCKS} and ${MAX_PERIOD_BLOCKS}`);
+  }
   const durationDays = opts.durationDays || 30;
   if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 3650) {
     throw new Error("--duration-days must be between 1 and 3650");
   }
   const recoverAt = startHeight + durationDays * 2880;
+  if (recoverAt - startHeight > MAX_RECOVERY_SPAN_BLOCKS) {
+    throw new Error(`Recovery span exceeds maximum (${MAX_RECOVERY_SPAN_BLOCKS} blocks)`);
+  }
 
   let backupPassphrase;
   let backupPassphraseGenerated = false;

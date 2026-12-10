@@ -9,6 +9,7 @@
 const { execFile } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
+const http = require("http");
 const os = require("os");
 const path = require("path");
 
@@ -26,7 +27,17 @@ const {
   formatMicroToNoid,
   formatApproxBlocksTime,
 } = requireMcpLib("amount");
-const { validateRpcEndpoints } = requireMcpLib("remote");
+const {
+  validateRpcEndpoints,
+  isLoopbackHttpUrl,
+  CHECKPOINT,
+  MIN_PERIOD_BLOCKS,
+  MAX_PERIOD_BLOCKS,
+  MAX_RECOVERY_SPAN_BLOCKS,
+  MIN_BUNKER_LOCK_BLOCKS,
+  MAX_BUNKER_LOCK_BLOCKS,
+  maxPlausibleTipHeight,
+} = requireMcpLib("remote");
 const { listPendingTickets, decideApprovalTicket } = requireMcpLib("approval-bridge");
 const { generateClientSnippets } = requireMcpLib("config-snippets");
 const {
@@ -349,6 +360,16 @@ function createDesktopBridge({
     if (!Number.isInteger(startHeight) || !Number.isInteger(periodBlocks) || !Number.isInteger(recoverAt)) {
       throw new Error("Block heights and period must be whole numbers");
     }
+    const maxTip = maxPlausibleTipHeight();
+    if (startHeight < CHECKPOINT.height || startHeight > maxTip) {
+      throw new Error(`Start block height (${startHeight}) must be between ${CHECKPOINT.height} and ${maxTip}`);
+    }
+    if (periodBlocks < MIN_PERIOD_BLOCKS || periodBlocks > MAX_PERIOD_BLOCKS) {
+      throw new Error(`Reset period (${periodBlocks}) must be between ${MIN_PERIOD_BLOCKS} and ${MAX_PERIOD_BLOCKS} blocks`);
+    }
+    if (recoverAt <= startHeight || recoverAt - startHeight > MAX_RECOVERY_SPAN_BLOCKS) {
+      throw new Error(`Cold recovery height must be 1 to ${MAX_RECOVERY_SPAN_BLOCKS} blocks after start height`);
+    }
 
     const kdfFlag = fastKdfForTests ? ["--fast-kdf"] : [];
     const spendPath = spendingWalletFile(vaultId);
@@ -460,6 +481,99 @@ function createDesktopBridge({
     }
   }
 
+  function probeLoopbackBlockCount(rpcUrl, timeoutMs = 1500) {
+    return new Promise((resolve) => {
+      let parsed;
+      try {
+        parsed = new URL(rpcUrl);
+      } catch {
+        resolve({ nodeOnline: false, nodeTip: null, nodeError: "Invalid RPC URL" });
+        return;
+      }
+      const body = Buffer.from(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "paranoid_blockCount", params: [] }),
+        "utf8"
+      );
+      const req = http.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || 80,
+          path: `${parsed.pathname}${parsed.search}`,
+          method: "POST",
+          timeout: timeoutMs,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": body.length,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          let total = 0;
+          res.on("data", (c) => {
+            total += c.length;
+            if (total <= 65_536) chunks.push(c);
+          });
+          res.on("end", () => {
+            try {
+              const parsedJson = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              const h = Number(parsedJson && parsedJson.result);
+              const maxTip = maxPlausibleTipHeight();
+              if (Number.isInteger(h) && h >= CHECKPOINT.height && h <= maxTip) {
+                resolve({ nodeOnline: true, nodeTip: h, nodeError: null });
+              } else {
+                resolve({ nodeOnline: false, nodeTip: null, nodeError: "Implausible blockCount from local node" });
+              }
+            } catch {
+              resolve({ nodeOnline: false, nodeTip: null, nodeError: "Invalid JSON from local node" });
+            }
+          });
+        }
+      );
+      req.on("timeout", () => {
+        req.destroy();
+        resolve({ nodeOnline: false, nodeTip: null, nodeError: "Local RPC timed out" });
+      });
+      req.on("error", (err) => {
+        resolve({ nodeOnline: false, nodeTip: null, nodeError: err.message });
+      });
+      req.write(body);
+      req.end();
+    });
+  }
+
+  async function probeNodeTip(rpcUrls) {
+    if (!Array.isArray(rpcUrls) || rpcUrls.length === 0) {
+      return { nodeOnline: false, nodeTip: null, nodeError: "RPC not configured" };
+    }
+    const err = validateRpcEndpoints(rpcUrls);
+    if (err) {
+      return { nodeOnline: false, nodeTip: null, nodeError: err };
+    }
+    if (rpcUrls.length === 2) {
+      try {
+        const rep = await runCli(cliPath, [
+          "smoke-remote",
+          "--noid-rpc-file",
+          ensureRpcFile({ rpcUrls }),
+          "--timeout-ms",
+          "8000",
+        ]);
+        const tip = Number(rep && rep.agreed_height);
+        const maxTip = maxPlausibleTipHeight();
+        if (rep && rep.ok && Number.isInteger(tip) && tip >= CHECKPOINT.height && tip <= maxTip) {
+          return { nodeOnline: true, nodeTip: tip, nodeError: null };
+        }
+        return { nodeOnline: false, nodeTip: null, nodeError: "Dual-RPC consensus check returned implausible height" };
+      } catch (e) {
+        return { nodeOnline: false, nodeTip: null, nodeError: e.message };
+      }
+    }
+    if (rpcUrls.length === 1 && isLoopbackHttpUrl(rpcUrls[0])) {
+      return probeLoopbackBlockCount(rpcUrls[0]);
+    }
+    return { nodeOnline: false, nodeTip: null, nodeError: "Unsupported RPC configuration" };
+  }
+
   async function getDashboardState(vaultIdOverride) {
     initDirs();
     const settings = loadSettings();
@@ -472,10 +586,14 @@ function createDesktopBridge({
         : ids[0] || null;
 
     if (!activeId) {
+      const probe = await probeNodeTip(settings.rpcUrls);
       return {
         hasVault: false,
         vaultIds: [],
         settings,
+        nodeOnline: probe.nodeOnline,
+        nodeTip: probe.nodeTip,
+        nodeError: probe.nodeError,
         pendingApprovals: listPendingTickets(approvalsDir),
       };
     }
@@ -831,7 +949,7 @@ function createDesktopBridge({
     return client.sendAlert({
       type: "test",
       vault_id: loadSettings().activeVaultId || "noid-ai-wallet",
-      detail: "Test alert from NOID AI Wallet v0.2 — Instant mobile alerts & 1-tap Freeze are connected.",
+      detail: "Test alert from NOID AI Wallet v1.0 — Instant mobile alerts & 1-tap Freeze are connected.",
     });
   }
 
@@ -984,8 +1102,21 @@ function createDesktopBridge({
       throw new Error("Cold owner Parano1d address is required for a Paranoid Bunker");
     }
     const unlockHeight = Number(req.unlockHeight);
-    if (!Number.isInteger(unlockHeight) || unlockHeight <= 0) {
-      throw new Error("Unlock block height must be a positive whole number");
+    const maxTip = maxPlausibleTipHeight();
+    const minUnlock = CHECKPOINT.height + MIN_BUNKER_LOCK_BLOCKS;
+    const maxUnlock = maxTip + MAX_BUNKER_LOCK_BLOCKS;
+    if (!Number.isInteger(unlockHeight) || unlockHeight < minUnlock || unlockHeight > maxUnlock) {
+      throw new Error(`Unlock block height must be a whole number between ${minUnlock} and ${maxUnlock}`);
+    }
+    if (req.currentTip !== undefined && req.currentTip !== null) {
+      const tip = Number(req.currentTip);
+      if (Number.isInteger(tip) && tip >= CHECKPOINT.height && tip <= maxTip) {
+        if (unlockHeight < tip + MIN_BUNKER_LOCK_BLOCKS || unlockHeight > tip + MAX_BUNKER_LOCK_BLOCKS) {
+          throw new Error(
+            `Bunker lock duration must be between ${MIN_BUNKER_LOCK_BLOCKS} and ${MAX_BUNKER_LOCK_BLOCKS} blocks from tip`
+          );
+        }
+      }
     }
     const backupPassphrase = String(req.backupPassphrase || "");
     if (backupPassphrase.length < 8) {

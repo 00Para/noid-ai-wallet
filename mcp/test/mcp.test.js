@@ -27,6 +27,8 @@ const {
   createAlertClient,
 } = require("../lib/alerts");
 const { parseNo1dPayInvoice, buildNo1dPayInvoice } = require("../lib/no1dpay");
+const { expandHomePath } = require("../server");
+const { runBootstrap } = require("../setup");
 
 describe("exact decimal NOID <-> μNOID conversion", () => {
   it("converts exact decimals without float drift", () => {
@@ -509,5 +511,55 @@ describe("MCP protocol & Host Policy Daemon", () => {
     assert.equal(blocked.ok, false);
     assert.equal(blocked.block_code, "blocked_frozen");
     assert.ok(usedVaults[usedVaults.length - 1].includes("shard-1"));
+  });
+
+  it("expands leading ~/ in MCP --config paths and fails closed before writing files on invalid single remote RPC", async () => {
+    assert.equal(
+      expandHomePath("~/.noid-agent/mcp-host.json"),
+      path.join(os.homedir(), ".noid-agent/mcp-host.json")
+    );
+    assert.equal(expandHomePath("/tmp/explicit.json"), "/tmp/explicit.json");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-setup-atomic-"));
+    try {
+      await assert.rejects(
+        () =>
+          runBootstrap({
+            dataDir: tmpDir,
+            vaultId: "bad-single-rpc",
+            recoveryKey: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+            rpcs: ["https://rpc1.no1dwallet.tech"],
+            startHeight: 382_000,
+          }),
+        /2 independent https:\/\/ endpoints|two public https:\/\/ nodes/i
+      );
+      assert.equal(fs.existsSync(path.join(tmpDir, "vaults", "bad-single-rpc.vault.json")), false);
+      assert.equal(fs.existsSync(path.join(tmpDir, "settings.json")), false);
+
+      // M-1 + L-1: Reject implausible startHeight (9e15) and periodBlocks < 18 before writing files
+      await assert.rejects(
+        () =>
+          runBootstrap({
+            dataDir: tmpDir,
+            vaultId: "bad-height",
+            recoveryKey: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+            startHeight: 9e15,
+          }),
+        /implausible|Invalid --start-height/i
+      );
+      await assert.rejects(
+        () =>
+          runBootstrap({
+            dataDir: tmpDir,
+            vaultId: "bad-period",
+            recoveryKey: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+            startHeight: 382_000,
+            periodBlocks: 5,
+          }),
+        /--period-blocks must be between/i
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

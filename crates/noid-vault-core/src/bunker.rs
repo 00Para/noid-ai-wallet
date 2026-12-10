@@ -92,8 +92,11 @@ pub fn check_bunker_params(params: &ParanoidBunkerParams) -> Result<(), String> 
     if params.owner == ZERO_ADDRESS {
         return Err("bunker owner address must not be zero".to_string());
     }
-    if params.unlock_height == 0 {
-        return Err("bunker unlock_height must be > 0".to_string());
+    if params.unlock_height == 0 || params.unlock_height > 100_000_000 {
+        return Err(format!(
+            "bunker unlock_height ({}) must be in 1..=100000000",
+            params.unlock_height
+        ));
     }
     if params.max_fee_micronoid < MIN_CLOSE_FEE {
         return Err(format!(

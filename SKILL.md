@@ -5,7 +5,7 @@ description: Use this skill when an AI agent needs a self-custodial, post-quantu
 
 # NOID AI Wallet — Autonomous Agent Skill (`v1.0.0`)
 
-**NOID AI Wallet** gives any AI agent (Claude Code, OpenClaw, Cursor, Antigravity, LangGraph, CrewAI, or headless Linux/Docker bots) real economic autonomy on **Parano1d L1** without ever risking a treasury drain from prompt injections.
+**NOID AI Wallet** (`https://no1dwallet.tech`) gives any AI agent (Claude Code, OpenClaw, Cursor, Antigravity, LangGraph, CrewAI, or headless Linux/Docker bots) real economic autonomy on **Parano1d L1** without ever risking a treasury drain from prompt injections.
 
 ## Security Guarantees (Why Agents & Humans Trust It)
 - **Unbypassable Layer-1 Cap (`period_budget_wallet`):** Parano1d L1 post-quantum `noid_gkr` V4 consensus rejects any spend exceeding the period μNOID budget or dipping below the mandatory reserve floor — even if the agent or hot signing key is fully compromised.
@@ -29,7 +29,8 @@ node mcp/setup.js \
   --duration-days 30
 ```
 
-> Use either **1 local loopback RPC** (`http://127.0.0.1:9601`) or **2 independent public HTTPS RPCs** (dual-RPC anti-eclipse verification). Single remote RPCs are rejected fail-closed.
+> Use either **1 local loopback RPC** (`http://127.0.0.1:9601`, recommended for large treasuries) or **2 distinct public HTTPS RPCs** (dual-RPC consensus verification). Single remote RPCs are rejected fail-closed.
+> **Operator transparency:** `rpc1.no1dwallet.tech` (Live · Hostinger DE) and `rpc2.no1dwallet.tech` (Live · Kyun/SkyLink NL) are operated by `00` on separate cloud providers; for independent verification, pair `rpc1` with a third-party Parano1d node or run your own local node on `127.0.0.1:9601`.
 
 ## MCP Server Registration (12 Autonomous Tools)
 
@@ -40,13 +41,13 @@ Register the stdio MCP server in your agent host:
   "mcpServers": {
     "noid-ai-wallet": {
       "command": "node",
-      "args": ["/path/to/noid-ai-wallet/mcp/server.js", "--config", "~/.noid-agent/mcp-host.json"]
+      "args": ["/path/to/noid-ai-wallet/mcp/server.js", "--config", "/Users/<you>/.noid-agent/mcp-host.json"]
     }
   }
 }
 ```
 
-Verify connectivity before spending:
+Verify connectivity before spending (`mcp/server.js` also safely expands leading `~/`):
 
 ```bash
 node mcp/server.js --config ~/.noid-agent/mcp-host.json --doctor

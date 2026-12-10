@@ -1,6 +1,6 @@
 "use strict";
 /**
- * NOID AI Wallet v0.2 — T1 Institutional Terminal Renderer.
+ * NOID AI Wallet v1.0.0 — T1 Institutional Terminal Renderer.
  * Security invariants:
  * - Zero raw HTML injection sinks (100% createElement + textContent).
  * - Zero inline style mutations (native progress elements and CSS classes only).
@@ -19,6 +19,7 @@
   let policyDirty = false;
   let alertsDirty = false;
   let rpcFieldInitialized = false;
+  let startHeightDirty = false;
   const expandedProofKeys = new Set();
 
   const PRESETS = {
@@ -568,7 +569,14 @@
     const dot = $("node-dot");
     dot.className = "dot";
     if (!state.hasVault) {
-      $("node-label").textContent = (state.settings.rpcUrls || []).length === 2 ? "DUAL HTTPS" : "LOCAL NODE";
+      if (state.nodeOnline && state.nodeTip) {
+        dot.classList.add("ok");
+        $("node-label").textContent = `LIVE · #${Number(state.nodeTip).toLocaleString()}`;
+      } else {
+        dot.classList.add("warn");
+        const suffix = (state.settings.rpcUrls || []).length === 2 ? "DUAL HTTPS" : "LOCAL NODE";
+        $("node-label").textContent = `OFFLINE (${suffix})`;
+      }
     } else if (state.nodeOnline) {
       dot.classList.add("ok");
       $("node-label").textContent = `LIVE · #${Number(state.status.current_tip).toLocaleString()}`;
@@ -582,6 +590,10 @@
       if (!rpcFieldInitialized && state.settings && Array.isArray(state.settings.rpcUrls) && state.settings.rpcUrls.length > 0) {
         $("f-rpc").value = state.settings.rpcUrls.join(", ");
         rpcFieldInitialized = true;
+      }
+      if (!startHeightDirty && state.nodeOnline && Number.isInteger(state.nodeTip) && state.nodeTip >= 279370) {
+        $("f-start-height").value = String(state.nodeTip);
+        updateSetupSpecPreview(true);
       }
       $("view-setup").classList.remove("hidden");
       $("view-dashboard").classList.add("hidden");
@@ -861,7 +873,10 @@
     });
     updateSetupSpecPreview(true);
   });
-  $("f-start-height").addEventListener("input", () => updateSetupSpecPreview(true));
+  $("f-start-height").addEventListener("input", () => {
+    startHeightDirty = true;
+    updateSetupSpecPreview(true);
+  });
   ["f-budget", "f-reserve", "f-recover-at"].forEach((id) => {
     $(id).addEventListener("input", () => updateSetupSpecPreview(false));
   });
@@ -1013,6 +1028,29 @@
     $("n-rpc1").value = "https://rpc1.no1dwallet.tech";
     $("n-rpc2").value = "https://rpc2.no1dwallet.tech";
   });
+  async function applySetupRpcPreset(urls) {
+    $("f-rpc").value = urls.join(", ");
+    rpcFieldInitialized = true;
+    startHeightDirty = false;
+    try {
+      await api.saveSettings({
+        rpcUrls: urls,
+        activeVaultId: currentState ? currentState.activeVaultId : null,
+      });
+      await refresh();
+      showToast(
+        currentState && currentState.nodeOnline
+          ? `Connected · live tip #${Number(currentState.nodeTip || (currentState.status && currentState.status.current_tip) || 0).toLocaleString()}`
+          : "RPC preset saved."
+      );
+    } catch (e) {
+      showToast(e.message || "Failed to save RPC preset");
+    }
+  }
+  $("btn-setup-rpc-local").addEventListener("click", () => applySetupRpcPreset(["http://127.0.0.1:9601"]));
+  $("btn-setup-rpc-public").addEventListener("click", () =>
+    applySetupRpcPreset(["https://rpc1.no1dwallet.tech", "https://rpc2.no1dwallet.tech"])
+  );
   $("btn-save-node").addEventListener("click", async () => {
     const rpcUrls = [$("n-rpc1").value.trim(), $("n-rpc2").value.trim()].filter(Boolean);
     const btn = $("btn-save-node");
@@ -1024,7 +1062,9 @@
       });
       if (rpcUrls.length > 0) {
         $("f-rpc").value = rpcUrls.join(", ");
+        rpcFieldInitialized = true;
       }
+      startHeightDirty = false;
       closeModal($("modal-node"));
       showToast("Parano1d RPC endpoints saved.");
       await refresh();
@@ -1180,7 +1220,9 @@
   $("btn-copy-headless").addEventListener("click", async () => {
     const rec = (currentState && currentState.status && currentState.status.recovery_key) || "<YOUR_COLD_O1_ADDRESS>";
     const rpcUrls = (currentState && currentState.settings && currentState.settings.rpcUrls) || [];
-    const rpcFlags = rpcUrls.length > 0 ? rpcUrls.map((u) => `--rpc ${u}`).join(" ") : "--rpc http://127.0.0.1:9601";
+    const effective =
+      rpcUrls.length > 0 ? rpcUrls : ["https://rpc1.no1dwallet.tech", "https://rpc2.no1dwallet.tech"];
+    const rpcFlags = effective.map((u) => `--rpc ${u}`).join(" ");
     await api.copyText(`node mcp/setup.js --data-dir ~/.noid-agent --recovery-key ${rec} ${rpcFlags} --budget-noid 50 --reserve-noid 10`);
     showToast("Headless AI bootstrap command copied.");
   });
@@ -1532,6 +1574,7 @@
   });
   $("btn-new-shard").addEventListener("click", () => {
     creatingNewVault = true;
+    startHeightDirty = false;
     $("f-rec-pass").value = "";
     $("f-rec-addr").value = "";
     $("f-bak-pass").value = "";

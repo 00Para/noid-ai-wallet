@@ -10,7 +10,23 @@ const NOID_SKEW_MAX = 2;
 const CHECKPOINT = Object.freeze({
   height: 279370,
   hash: "a7768d60f66e1d62cab08351a0ec38b7bf6df5554129e59574d566b727a7c654",
+  timestampSec: 1793764010,
 });
+const MIN_PERIOD_BLOCKS = 18;
+const MAX_PERIOD_BLOCKS = 259_200; // ~90 days
+const MAX_RECOVERY_SPAN_BLOCKS = 3650 * 2880; // ~10 years
+const MIN_BUNKER_LOCK_BLOCKS = 20;
+const MAX_BUNKER_LOCK_BLOCKS = 3650 * 2880; // ~10 years
+
+/**
+ * M-1: Upper bound on plausible Parano1d mainnet tip height derived from the pinned v2.1
+ * checkpoint timestamp (+15% block-rate headroom + 50,000-block margin) so a lying or
+ * intercepted RPC returning e.g. 9e15 can never permanently trap deposits.
+ */
+function maxPlausibleTipHeight(nowSec = Math.floor(Date.now() / 1000)) {
+  const elapsed = Math.max(0, Math.floor(nowSec) - CHECKPOINT.timestampSec);
+  return CHECKPOINT.height + Math.ceil((elapsed / 30) * 1.15) + 50_000;
+}
 
 const PRIVATE_SUFFIX =
   /\.(?:localhost|local|localdomain|internal|intranet|lan|home|home\.arpa|corp|private)$/;
@@ -112,6 +128,12 @@ module.exports = {
   NOID_BEHIND_S,
   NOID_SKEW_MAX,
   CHECKPOINT,
+  MIN_PERIOD_BLOCKS,
+  MAX_PERIOD_BLOCKS,
+  MAX_RECOVERY_SPAN_BLOCKS,
+  MIN_BUNKER_LOCK_BLOCKS,
+  MAX_BUNKER_LOCK_BLOCKS,
+  maxPlausibleTipHeight,
   hostKey,
   remoteUrlProblem,
   isLoopbackHttpUrl,

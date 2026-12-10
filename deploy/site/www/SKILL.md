@@ -41,13 +41,13 @@ Register the stdio MCP server in your agent host:
   "mcpServers": {
     "noid-ai-wallet": {
       "command": "node",
-      "args": ["/path/to/noid-ai-wallet/mcp/server.js", "--config", "~/.noid-agent/mcp-host.json"]
+      "args": ["/path/to/noid-ai-wallet/mcp/server.js", "--config", "/Users/<you>/.noid-agent/mcp-host.json"]
     }
   }
 }
 ```
 
-Verify connectivity before spending:
+Verify connectivity before spending (`mcp/server.js` also safely expands leading `~/`):
 
 ```bash
 node mcp/server.js --config ~/.noid-agent/mcp-host.json --doctor

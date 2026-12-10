@@ -76,7 +76,7 @@ EOF
   sed -i 's|listen = "0.0.0.0:9600"|listen = "/ip6/::/tcp/9600"|' "$SCRIPT_DIR/parano1d.toml"
 fi
 
-echo "[1/3] Downloading & SHA-256 verifying latest official parano1d-core release..."
+echo "[1/3] Downloading & SHA-256 verifying pinned official parano1d-core release..."
 if [[ ! -x /usr/local/bin/parano1d ]]; then
   apt-get update -y
   apt-get install -y curl ca-certificates
@@ -84,18 +84,40 @@ if [[ ! -x /usr/local/bin/parano1d ]]; then
   trap 'rm -rf "$WORKDIR"' EXIT
   cd "$WORKDIR"
   TAG="${PARANO1D_TAG:-v2.1.0}"
-  echo "  Parano1d release: $TAG"
-  curl -fLO "https://github.com/proof-native/parano1d/releases/download/${TAG}/parano1d-core-${TAG}-linux-x86_64.tar.gz"
-  curl -fLO "https://github.com/proof-native/parano1d/releases/download/${TAG}/SHA256SUMS"
-  grep "  parano1d-core-${TAG}-linux-x86_64.tar.gz$" SHA256SUMS | sha256sum --check
-  tar -xzf "parano1d-core-${TAG}-linux-x86_64.tar.gz"
+  ARCH="$(uname -m)"
+  if [[ "$TAG" != "v2.1.0" ]]; then
+    echo "ERROR: Pinned SHA-256 only verified for v2.1.0; update pinned digest before upgrading TAG."
+    exit 1
+  fi
+  if [[ "$ARCH" == "x86_64" ]]; then
+    TARBALL="parano1d-core-${TAG}-linux-x86_64.tar.gz"
+    EXPECTED_SHA256="f7c0ca22899e6a157fd61d0e140ba67b8c69c5a60d5bad19c6d2269adc6973fa"
+  elif [[ "$ARCH" == "aarch64" ]]; then
+    TARBALL="parano1d-core-${TAG}-linux-aarch64.tar.gz"
+    EXPECTED_SHA256="c776772eda80ba33bbb6c06d74b9c5a96c790daf60ef5e02605ee368131e789f"
+  else
+    echo "ERROR: Unsupported architecture: $ARCH"
+    exit 1
+  fi
+  echo "  Parano1d release: $TAG ($ARCH)"
+  curl -fLO "https://github.com/proof-native/parano1d/releases/download/${TAG}/${TARBALL}"
+  printf '%s  %s\n' "$EXPECTED_SHA256" "$TARBALL" | sha256sum --check
+  tar -xzf "$TARBALL"
   ./parano1d --check-hardware
   install -m 0755 parano1d parano1d-cli /usr/local/bin/
 fi
 
-echo "[2/3] Hardening SSH to key-only (if authorized_keys present)..."
+echo "[2/3] Hardening SSH to key-only via sshd_config.d/00-noid.conf (if authorized_keys present)..."
 if [[ -s /root/.ssh/authorized_keys ]]; then
-  sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+  install -d -m 0755 /etc/ssh/sshd_config.d
+  cat > /etc/ssh/sshd_config.d/00-noid.conf <<'SSHEOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+ChallengeResponseAuthentication no
+PermitRootLogin prohibit-password
+SSHEOF
+  chmod 0644 /etc/ssh/sshd_config.d/00-noid.conf
+  sshd -t
   systemctl reload ssh || systemctl reload sshd || true
 fi
 

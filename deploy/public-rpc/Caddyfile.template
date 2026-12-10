@@ -1,5 +1,15 @@
-# Replace __RPC_DOMAIN__ with e.g. rpc1.yourdomain.com
-# Install to /etc/caddy/Caddyfile
+# Isolated Caddy site block for __RPC_DOMAIN__
+# Installed to /etc/caddy/sites/noid-rpc-__RPC_DOMAIN__.caddy by install.sh
+# (Global server timeouts live in /etc/caddy/Caddyfile so multiple sites coexist cleanly.)
+#
+# Recommended DNS setup (M-1 / M-2):
+#   Keep __RPC_DOMAIN__ DNS-only (grey cloud) so Caddy terminates TLS directly on this VPS
+#   and {remote_host} is the real client IP.
+#
+# If you intentionally front __RPC_DOMAIN__ with Cloudflare proxy (orange cloud), configure
+# `trusted_proxies static <Cloudflare IPv4/IPv6 ranges>` + `client_ip_headers CF-Connecting-IP`
+# in /etc/caddy/Caddyfile, change `header_up X-Real-IP {client_ip}` below, AND restrict
+# UFW port 443 to Cloudflare's published IP ranges so the origin cannot be bypassed directly.
 
 __RPC_DOMAIN__ {
 	encode zstd gzip

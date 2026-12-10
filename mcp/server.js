@@ -8,8 +8,17 @@
  *   node mcp/server.js --config /path/to/mcp-host.json [--doctor]
  */
 
+const os = require("os");
+const path = require("path");
 const { loadHostConfig, createHostDaemon, sanitizeForLlm } = require("./lib/policy-daemon");
 const { createMcpHandler } = require("./lib/mcp-protocol");
+
+function expandHomePath(p) {
+  if (typeof p === "string" && (p.startsWith("~/") || p.startsWith("~\\"))) {
+    return path.join(os.homedir(), p.slice(2));
+  }
+  return p;
+}
 
 function parseArgs(argv) {
   let configPath = null;
@@ -17,7 +26,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--config") {
-      configPath = argv[++i];
+      configPath = expandHomePath(argv[++i]);
     } else if (a === "--doctor") {
       doctor = true;
     } else if (a === "-h" || a === "--help") {
@@ -135,4 +144,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { startStdioLoop };
+module.exports = { startStdioLoop, expandHomePath };

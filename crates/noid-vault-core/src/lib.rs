@@ -218,17 +218,22 @@ pub fn audit_vault_before_deposit(
             params.max_fee_micronoid, MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY
         ));
     }
-    if params.period_blocks < NOID_FINALITY_DEPTH {
-        warnings.push(format!(
-            "period_blocks ({}) is shorter than 18-block finality; only 1 finalized spend can settle per period",
-            params.period_blocks
-        ));
+    if params.period_blocks < NOID_FINALITY_DEPTH || params.period_blocks > 259_200 {
+        return Err(MmVaultGuardError::BadParams(format!(
+            "period_blocks ({}) must be between {} (18-block finality) and 259200 (~90d)",
+            params.period_blocks, NOID_FINALITY_DEPTH
+        )));
+    }
+    let span = params.recover_at.saturating_sub(params.start_height);
+    if span > 3_650 * 2_880 {
+        return Err(MmVaultGuardError::BadParams(format!(
+            "recovery span ({span} blocks) exceeds 3650-day maximum (10512000 blocks)"
+        )));
     }
 
     let max_single_payout_micronoid = params
         .max_payout_micronoid
         .min(params.budget_micronoid.saturating_sub(MIN_CONTINUING_PAYMENT_FEE_BASE));
-    let span = params.recover_at.saturating_sub(params.start_height);
     let total_periods_estimate = span.div_ceil(params.period_blocks);
 
     let report = VaultSanityReport {

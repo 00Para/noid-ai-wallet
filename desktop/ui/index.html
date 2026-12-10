@@ -167,6 +167,10 @@
                   <div class="field">
                     <label for="f-rpc"><span>Parano1d RPC (1 loopback or 2 https:// URLs)</span></label>
                     <input type="text" id="f-rpc" class="mono" value="http://127.0.0.1:9601">
+                    <div class="chip-strip mt-2">
+                      <button type="button" class="quick-chip" id="btn-setup-rpc-local">Use Local Node (127.0.0.1:9601)</button>
+                      <button type="button" class="quick-chip" id="btn-setup-rpc-public">Use Public Dual HTTPS (rpc1 + rpc2)</button>
+                    </div>
                   </div>
                   <div class="micro" id="setup-l1-hint">Period: 2,880 blocks (~24h) · Recovery: +86,400 blocks (~30d)</div>
                 </div>
@@ -401,7 +405,7 @@
                   <button type="button" class="btn-ghost btn-sm" id="btn-copy-headless">Copy Headless Setup</button>
                 </div>
                 <div id="hot-wiped-banner" class="note-box hidden mt-2">
-                  Hot signing session was wiped by Master Panic. Your L1 funds remain safe for Cold Sweep — deploy a replacement shard (+ Vault) to re-arm autonomous MCP signing.
+                  Autonomous MCP hot key is unarmed (Master Panic lock or restored cold backup). Your L1 funds remain safe for Cold Sweep — deploy a replacement shard (+ Vault) to re-arm autonomous MCP signing.
                 </div>
                 <details class="disclosure">
                   <summary><span>INSPECT MCP JSON &amp; PATH</span><span>+</span></summary>

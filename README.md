@@ -39,10 +39,12 @@ Connecting AI agents (Claude, Cursor, Antigravity, OpenClaw, or headless autonom
 node mcp/setup.js \
   --data-dir ~/.noid-agent \
   --recovery-key <YOUR_COLD_PARANO1D_ADDRESS> \
-  --rpc http://127.0.0.1:9601 \
+  --rpc https://rpc1.no1dwallet.tech \
+  --rpc https://rpc2.no1dwallet.tech \
   --budget-noid 50 \
   --reserve-noid 10
 ```
+*(Or pass `--rpc http://127.0.0.1:9601` to bind exclusively to your own local Parano1d node. Agent discovery & docs: `https://no1dwallet.tech`.)*
 
 ## Quick Verification
 
@@ -54,8 +56,11 @@ cargo test --offline
 cargo build --release --offline --bin noid-vault-cli
 
 # 3. Test zero-dependency MCP server, policy daemon & alerts
-node --test mcp/test/
+node --test mcp/test/*.test.js
 
 # 4. Test Electron desktop bridge, headless setup & static CSP/hardening checks against the real binary
-node --test desktop/test/
+node --test desktop/test/*.test.js
+
+# 5. Test public HTTPS RPC allowlist proxy
+node --test deploy/public-rpc/*.test.js
 ```

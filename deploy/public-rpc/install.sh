@@ -56,7 +56,14 @@ apt-get update -y
 apt-get install -y curl gnupg ca-certificates debian-keyring debian-archive-keyring apt-transport-https ufw
 
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]]; then
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  # L-4: Signed NodeSource apt keyring install (never pipe curl into bash as root)
+  install -d -m 0755 /usr/share/keyrings
+  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    | gpg --dearmor --yes -o /usr/share/keyrings/nodesource.gpg
+  chmod 0644 /usr/share/keyrings/nodesource.gpg
+  printf 'deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main\n' \
+    > /etc/apt/sources.list.d/nodesource.list
+  apt-get update -y
   apt-get install -y nodejs
 fi
 
@@ -82,8 +89,28 @@ echo "[5/7] Configuring systemd units & Caddy HTTPS for $RPC_DOMAIN..."
 install -o root -g root -m 0644 "$SCRIPT_DIR/parano1d.service" /etc/systemd/system/parano1d.service
 install -o root -g root -m 0644 "$SCRIPT_DIR/noid-rpc-proxy.service" /etc/systemd/system/noid-rpc-proxy.service
 
-sed "s/__RPC_DOMAIN__/${RPC_DOMAIN}/g" "$SCRIPT_DIR/Caddyfile.template" > /etc/caddy/Caddyfile
-chmod 0644 /etc/caddy/Caddyfile
+# L-5 + M-3: Write isolated site block into /etc/caddy/sites/ so co-hosted sites (e.g. no1dwallet.tech)
+# are NEVER wiped on re-run, and ensure global Caddy read timeouts + sites import are configured.
+install -d -m 0755 /etc/caddy/sites
+sed "s/__RPC_DOMAIN__/${RPC_DOMAIN}/g" "$SCRIPT_DIR/Caddyfile.template" > "/etc/caddy/sites/noid-rpc-${RPC_DOMAIN}.caddy"
+chmod 0644 "/etc/caddy/sites/noid-rpc-${RPC_DOMAIN}.caddy"
+
+if [[ ! -f /etc/caddy/Caddyfile ]] || ! grep -qF 'import /etc/caddy/sites/*.caddy' /etc/caddy/Caddyfile; then
+  cat > /etc/caddy/Caddyfile <<'CADDYEOF'
+{
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 20s
+		}
+	}
+}
+
+import /etc/caddy/sites/*.caddy
+CADDYEOF
+  chmod 0644 /etc/caddy/Caddyfile
+fi
+caddy validate --config /etc/caddy/Caddyfile
 
 echo "[6/7] Locking down UFW firewall (SSH 22, HTTPS 80/443, P2P 9600 ONLY — RPC 9601/9602 blocked)..."
 ufw default deny incoming

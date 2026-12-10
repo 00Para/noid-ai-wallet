@@ -5,20 +5,18 @@
   "license": "MIT",
   "main": "server.js",
   "bin": {
-    "noid-ai-wallet-mcp": "./server.js",
-    "noid-ai-wallet-setup": "./setup.js"
+    "noid-ai-wallet-mcp": "./server.js"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "files": [
     "server.js",
-    "setup.js",
     "server.json",
     "lib/**/*.js"
   ],
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test test/*.test.js"
   },
   "keywords": [
     "mcp",

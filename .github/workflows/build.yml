@@ -19,8 +19,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Run Rust workspace tests (noid-vault-core + noid-vault-cli)
         run: cargo test --locked
-      - name: Build release binary
-        run: cargo build --release --locked --bin noid-vault-cli
+      - name: Build release binary (path-remapped)
+        run: node scripts/build-cli.js --locked
       - name: Print binary SHA-256
         run: sha256sum target/release/noid-vault-cli
 
@@ -34,12 +34,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Build noid-vault-cli release binary
-        run: cargo build --release --locked --bin noid-vault-cli
+      - name: Build noid-vault-cli release binary (path-remapped)
+        run: node scripts/build-cli.js --locked
       - name: Run MCP server & host policy tests
-        run: node --test mcp/test/
+        run: node --test mcp/test/*.test.js
       - name: Run Desktop security & real-binary bridge tests
-        run: node --test desktop/test/
+        run: node --test desktop/test/*.test.js
+      - name: Run Public RPC proxy allowlist tests
+        run: node --test deploy/public-rpc/*.test.js
       - name: Upload build artifact for provenance
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4

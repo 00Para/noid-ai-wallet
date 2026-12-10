@@ -1,6 +1,6 @@
 "use strict";
 /**
- * Hardened Electron Main Process for NOID AI Wallet (v0.1).
+ * Hardened Electron Main Process for NOID AI Wallet (v1.0.0).
  *
  * Security invariants:
  * - Private `no1d://app/` scheme serving ONLY an explicit static file allowlist from `desktop/ui/`.

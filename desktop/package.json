@@ -9,15 +9,17 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/",
-    "dist:dir": "electron-builder --mac --dir",
-    "dist:mac": "electron-builder --mac dmg zip"
+    "test": "node --test test/*.test.js",
+    "build:cli": "node ../scripts/build-cli.js --offline",
+    "dist:dir": "npm run build:cli && electron-builder --mac --dir",
+    "dist:mac": "npm run build:cli && electron-builder --mac dmg zip"
   },
   "build": {
     "appId": "org.parano1d.noid-ai-wallet",
     "productName": "NOID AI Wallet",
     "copyright": "Copyright (c) 2026 Parano1d / NOID AI Wallet",
     "asar": true,
+    "afterPack": "build/afterPack.js",
     "directories": {
       "output": "dist"
     },
@@ -77,6 +79,7 @@
     }
   },
   "devDependencies": {
+    "@electron/fuses": "1.8.0",
     "electron": "45.2.3",
     "electron-builder": "26.18.0"
   }
