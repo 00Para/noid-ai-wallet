@@ -5,7 +5,7 @@
 **The first post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian. Autonomous-ready.**
 
 - **Website & Agent Discovery:** `https://no1dwallet.tech` (`/SKILL.md`, `/llms.txt`, `/.well-known/mcp/server.json`)
-- **Releases & Checksums:** `https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.0`
+- **Releases & Checksums:** `https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.1`
 
 ## Why NOID AI Wallet
 

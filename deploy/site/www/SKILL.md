@@ -3,7 +3,7 @@ name: noid-ai-wallet
 description: Use this skill when an AI agent needs a self-custodial, post-quantum crypto wallet with Parano1d L1 consensus-enforced spending limits, trustless L1 escrows (`refundable_payment`), consensus-capped subscriptions (`recurring_payment`), or Parano1d native x402 (`no1dpay:`) invoice settlement.
 ---
 
-# NOID AI Wallet — Autonomous Agent Skill (`v1.0.0`)
+# NOID AI Wallet — Autonomous Agent Skill (`v1.0.1`)
 
 **NOID AI Wallet** (`https://no1dwallet.tech`) gives any AI agent (Claude Code, OpenClaw, Cursor, Antigravity, LangGraph, CrewAI, or headless Linux/Docker bots) real economic autonomy on **Parano1d L1** without ever risking a treasury drain from prompt injections.
 

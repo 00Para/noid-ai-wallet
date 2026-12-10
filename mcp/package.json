@@ -1,6 +1,6 @@
 {
   "name": "noid-ai-wallet-mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zero-dependency MCP server & headless CLI for NOID AI Wallet — post-quantum Parano1d L1 consensus-guarded wallet for AI agents (12 tools + no1dpay: x402).",
   "license": "MIT",
   "main": "server.js",

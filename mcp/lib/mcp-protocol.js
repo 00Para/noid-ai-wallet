@@ -27,7 +27,7 @@ const { sanitizeForLlm } = require("./policy-daemon");
 const PROTOCOL_VERSION = "2024-11-05";
 const SERVER_INFO = Object.freeze({
   name: "noid-ai-wallet",
-  version: "1.0.0",
+  version: "1.0.1",
 });
 
 const TOOLS = Object.freeze([

@@ -3,7 +3,7 @@
   "name": "org.parano1d/noid-ai-wallet",
   "title": "NOID AI Wallet",
   "description": "Post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof, zero custodian, with L1 escrows, consensus subscriptions, and no1dpay: x402 invoices.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "websiteUrl": "https://no1dwallet.tech",
   "license": "MIT",
   "transport": {
