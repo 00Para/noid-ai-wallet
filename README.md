@@ -4,6 +4,9 @@
 
 **The first post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian. Autonomous-ready.**
 
+- **Website & Agent Discovery:** `https://no1dwallet.tech` (`/SKILL.md`, `/llms.txt`, `/.well-known/mcp/server.json`)
+- **Releases & Checksums:** `https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.0`
+
 ## Why NOID AI Wallet
 
 Connecting AI agents (Claude, Cursor, Antigravity, OpenClaw, or headless autonomous bots) to real funds normally forces a bad choice: hand the agent an unconstrained hot key (one prompt injection = 100% drain) or trust a centralized custodial API.

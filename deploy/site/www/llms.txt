@@ -4,6 +4,7 @@
 
 ## Quick Facts
 - Website: https://no1dwallet.tech
+- Source & Releases: https://github.com/00Para/noid-ai-wallet (v1.0.0)
 - Chain: Parano1d L1 (`period_budget_wallet`, `timelocked_vault`, `refundable_payment`, `recurring_payment`)
 - Cryptography: Post-quantum `noid_gkr` V3/V4 authorization + `Argon2id` + `XChaCha20-Poly1305` `.no1dbackup`
 - Block time: 30s (`120 blocks = 1h`, `2880 blocks = 24h`, `18 blocks ≈ 9m finality`)

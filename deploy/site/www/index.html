@@ -23,10 +23,12 @@
         <span class="wordmark-tag">L1 GUARD</span>
       </a>
       <nav class="nav" aria-label="Primary">
+        <a href="#download">Download v1.0</a>
         <a href="/SKILL.md">SKILL.md</a>
         <a href="/llms.txt">llms.txt</a>
         <a href="/.well-known/mcp/server.json">MCP Manifest</a>
         <a href="#rpc">Public RPC</a>
+        <a href="https://github.com/00Para/noid-ai-wallet" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
@@ -43,9 +45,9 @@
           Give Claude, Cursor, OpenClaw, Antigravity, or headless bots real economic autonomy on Parano1d L1 — with hard per-period spending caps, untouchable reserve floors, trustless escrows, and fixed-rate subscriptions enforced directly by consensus.
         </p>
         <div class="cta-row">
-          <a class="btn-primary" href="/SKILL.md">Read Agent SKILL.md →</a>
-          <a class="btn-ghost" href="/llms.txt">llms.txt</a>
-          <a class="btn-ghost" href="/.well-known/mcp/server.json">MCP server.json</a>
+          <a class="btn-primary" href="https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.0" rel="noopener noreferrer">Download v1.0.0 (macOS) →</a>
+          <a class="btn-ghost" href="/SKILL.md">Agent SKILL.md</a>
+          <a class="btn-ghost" href="https://github.com/00Para/noid-ai-wallet" rel="noopener noreferrer">GitHub Source</a>
         </div>
       </div>
       <div class="hero-media">
@@ -171,6 +173,39 @@
           <div class="feat-k c-noid">recurring_payment</div>
           <p>Consensus-capped subscriptions where providers can pull only the exact fixed rate once per period — zero overcharge or runaway billing.</p>
         </div>
+      </div>
+    </section>
+
+    <section class="panel mt-4" id="download">
+      <div class="panel-head">
+        <h2>Download &amp; Verify NOID AI Wallet v1.0.0</h2>
+        <span class="chip chip-safe">OPEN SOURCE · MIT</span>
+      </div>
+      <div class="panel-body">
+        <div class="spec-list">
+          <div class="spec-row">
+            <span class="spec-k">GitHub Release</span>
+            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.0" rel="noopener noreferrer">github.com/00Para/noid-ai-wallet/releases/tag/v1.0.0</a>
+          </div>
+          <div class="spec-row">
+            <span class="spec-k">macOS Apple Silicon (.dmg)</span>
+            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/download/v1.0.0/NOID.AI.Wallet-1.0.0-arm64.dmg" rel="noopener noreferrer">NOID AI Wallet-1.0.0-arm64.dmg</a>
+          </div>
+          <div class="spec-row">
+            <span class="spec-k">macOS .dmg SHA-256</span>
+            <span class="spec-v mono">8f0e3e77cff262cffd84aef417a632033af519316a2d5ea80f4c7c18dad9a14b</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-k">macOS .zip SHA-256</span>
+            <span class="spec-v mono">bcaaeb7e1d2da7ecd9ea6c313967c0118492629c1ed7486e99df473df4756018</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-k">Linux / Source Build</span>
+            <a class="spec-v mono" href="https://github.com/00Para/noid-ai-wallet" rel="noopener noreferrer">github.com/00Para/noid-ai-wallet (Rust + Node 20+)</a>
+          </div>
+        </div>
+        <pre class="code-box">shasum -a 256 "NOID AI Wallet-1.0.0-arm64.dmg"
+# Expected: 8f0e3e77cff262cffd84aef417a632033af519316a2d5ea80f4c7c18dad9a14b</pre>
       </div>
     </section>
   </main>
