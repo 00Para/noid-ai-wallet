@@ -11,47 +11,121 @@ permissions:
   contents: read
 
 jobs:
-  rust:
-    name: Rust Core & CLI Tests
-    runs-on: ubuntu-latest
+  build-cli-packages:
+    name: Build & Test (${{ matrix.pkg_target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pkg_target: linux-x64
+            os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            native: true
+            bin_name: noid-vault-cli
+            bin_path: target/release/noid-vault-cli
+          - pkg_target: darwin-arm64
+            os: macos-14
+            rust_target: aarch64-apple-darwin
+            native: true
+            bin_name: noid-vault-cli
+            bin_path: target/release/noid-vault-cli
+          - pkg_target: darwin-x64
+            os: macos-14
+            rust_target: x86_64-apple-darwin
+            native: false
+            bin_name: noid-vault-cli
+            bin_path: target/x86_64-apple-darwin/release/noid-vault-cli
+          - pkg_target: win32-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            native: true
+            bin_name: noid-vault-cli.exe
+            bin_path: target/release/noid-vault-cli.exe
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Run Rust workspace tests (noid-vault-core + noid-vault-cli)
-        run: cargo test --locked
-      - name: Build release binary (path-remapped)
-        run: node scripts/build-cli.js --locked
-      - name: Print binary SHA-256
-        run: sha256sum target/release/noid-vault-cli
-
-  mcp-and-desktop:
-    name: MCP Server & Desktop Bridge Tests
-    runs-on: ubuntu-latest
-    needs: rust
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - name: Build noid-vault-cli release binary (path-remapped)
+
+      - name: Run Rust workspace tests (native runners)
+        if: matrix.native
+        run: cargo test --locked
+
+      - name: Build path-remapped noid-vault-cli (native)
+        if: matrix.native
         run: node scripts/build-cli.js --locked
-      - name: Run MCP server & host policy tests
+
+      - name: Cross-compile path-remapped noid-vault-cli (darwin-x64)
+        if: ${{ !matrix.native }}
+        run: node scripts/build-cli.js --locked --target ${{ matrix.rust_target }}
+
+      - name: Verify cross-compiled binary architecture (darwin-x64)
+        if: ${{ !matrix.native }}
+        shell: bash
+        run: |
+          file "${{ matrix.bin_path }}"
+          file "${{ matrix.bin_path }}" | grep -q "x86_64"
+
+      - name: Run MCP server & host policy tests (native runners)
+        if: matrix.native
         run: node --test mcp/test/*.test.js
-      - name: Run Desktop security & real-binary bridge tests
+
+      - name: Run Desktop security & real-binary bridge tests (native runners)
+        if: matrix.native
         run: node --test desktop/test/*.test.js
-      - name: Run Public RPC proxy allowlist tests
+
+      - name: Run Public RPC proxy allowlist tests (Linux)
+        if: matrix.pkg_target == 'linux-x64'
         run: node --test deploy/public-rpc/*.test.js
-      - name: Upload build artifact for provenance
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+
+      - name: Pack platform npm binary package (@00para/noid-vault-cli-${{ matrix.pkg_target }})
+        run: node scripts/pack-cli-pkg.js --target ${{ matrix.pkg_target }} --binary "${{ matrix.bin_path }}" --out-dir dist-npm --pack
+
+      - name: Smoke-test isolated npm tarball install of @00para/noid-ai-wallet-mcp + platform binary (native runners)
+        if: matrix.native
+        run: node scripts/smoke-npm-pack.js --target ${{ matrix.pkg_target }} --cli-dir dist-npm
+
+      - name: Upload platform binary & npm tarball artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: noid-vault-cli-linux-x64
-          path: target/release/noid-vault-cli
+          name: noid-vault-cli-${{ matrix.pkg_target }}
+          path: |
+            ${{ matrix.bin_path }}
+            dist-npm/00para-noid-vault-cli-${{ matrix.pkg_target }}-*.tgz
+
+  pack-mcp:
+    name: Pack @00para/noid-ai-wallet-mcp Tarball
+    needs: [build-cli-packages]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Verify scoped npm packages & manifests (offline guard)
+        run: node scripts/verify-npm-release.js
+      - name: Pack main MCP npm tarball
+        run: |
+          mkdir -p dist-mcp
+          (cd mcp && npm pack --pack-destination ../dist-mcp)
+          sha256sum dist-mcp/00para-noid-ai-wallet-mcp-*.tgz
+      - name: Upload main MCP npm tarball
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: noid-ai-wallet-mcp-tgz
+          path: dist-mcp/00para-noid-ai-wallet-mcp-*.tgz
 
   provenance:
     name: SLSA Build Provenance
-    needs: [mcp-and-desktop]
+    needs: [build-cli-packages, pack-mcp]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       id-token: write
@@ -59,9 +133,87 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: noid-vault-cli-linux-x64
-      - uses: actions/attest-build-provenance@v2
+          path: release-artifacts
+      - name: List artifacts to attest
+        run: find release-artifacts -type f | sort
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
-          subject-path: noid-vault-cli
+          subject-path: |
+            release-artifacts/**/noid-vault-cli
+            release-artifacts/**/noid-vault-cli.exe
+            release-artifacts/**/*.tgz
+
+  publish-npm:
+    name: Publish Scoped Packages to npm (Tag Release Only)
+    needs: [build-cli-packages, pack-mcp, provenance]
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: npm-release
+    permissions:
+      id-token: write
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release-artifacts
+      - name: Verify release tag matches mcp/package.json version
+        shell: bash
+        run: |
+          node scripts/verify-npm-release.js
+          PKG_VER="$(node -p "require('./mcp/package.json').version")"
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "::error::Tag version $TAG_VER does not match mcp/package.json version $PKG_VER"
+            exit 1
+          fi
+      - name: Publish exact CI-built tarballs with provenance
+        shell: bash
+        # Uses npm trusted publishing (OIDC via id-token: write) or NPM_TOKEN secret in npm-release env.
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s failglob
+          # actions/upload-artifact preserves dist-npm/ when uploading multiple paths (binary + tarball),
+          # while single-path pack-mcp strips dist-mcp/.
+          CLI_TGZS=(release-artifacts/noid-vault-cli-*/dist-npm/00para-noid-vault-cli-*.tgz)
+          MCP_TGZS=(release-artifacts/noid-ai-wallet-mcp-tgz/00para-noid-ai-wallet-mcp-*.tgz)
+          if [ "${#CLI_TGZS[@]}" -ne 4 ]; then
+            echo "::error::Expected exactly 4 platform tarballs, found ${#CLI_TGZS[@]}"
+            printf '  %s\n' "${CLI_TGZS[@]}"
+            exit 1
+          fi
+          if [ "${#MCP_TGZS[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 main MCP tarball, found ${#MCP_TGZS[@]}"
+            printf '  %s\n' "${MCP_TGZS[@]}"
+            exit 1
+          fi
+          publish_one() {
+            local tgz="$1"
+            local meta pkg ver out
+            meta="$(tar -xOzf "$tgz" package/package.json)"
+            pkg="$(node -e "console.log(JSON.parse(process.argv[1]).name)" "$meta")"
+            ver="$(node -e "console.log(JSON.parse(process.argv[1]).version)" "$meta")"
+            if out="$(npm view "${pkg}@${ver}" version 2>&1)"; then
+              echo "Skipping ${pkg}@${ver} (already published: ${out})"
+              return 0
+            elif ! printf '%s' "$out" | grep -qE 'E404|404 Not Found'; then
+              echo "::error::npm view failed unexpectedly for ${pkg}@${ver}: ${out}"
+              return 1
+            fi
+            echo "Publishing ${pkg}@${ver} from ${tgz}"
+            npm publish "$tgz" --provenance --access public
+          }
+          for tgz in "${CLI_TGZS[@]}"; do
+            publish_one "$tgz"
+          done
+          publish_one "${MCP_TGZS[0]}"

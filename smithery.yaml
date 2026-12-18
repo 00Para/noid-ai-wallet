@@ -1,0 +1,23 @@
+# Smithery local stdio configuration for NOID AI Wallet.
+# Security model: local host custody only — hot keys, vaults, and passphrases live strictly
+# in 0600 files on the user's machine and NEVER enter LLM context or third-party cloud hosts.
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      configPath:
+        type: string
+        title: "Host Config Path (optional)"
+        description: "Absolute path to your local 0600 mcp-host.json file. Leave blank to use ~/.noid-agent/mcp-host.json."
+  commandFunction: |-
+    (config) => {
+      const args = ["-y", "@00para/noid-ai-wallet-mcp@1.0.2"];
+      if (config && typeof config.configPath === "string" && config.configPath.trim()) {
+        args.push("--config", config.configPath.trim());
+      }
+      return {
+        command: "npx",
+        args,
+      };
+    }

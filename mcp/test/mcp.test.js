@@ -8,7 +8,7 @@ const path = require("path");
 
 const { parseNoidToMicro, parseNoidToMicroAllowZero, formatMicroToNoid, formatApproxBlocksTime } = require("../lib/amount");
 const { pairProblem, validateRpcEndpoints } = require("../lib/remote");
-const { createHostDaemon, sanitizeForLlm } = require("../lib/policy-daemon");
+const { createHostDaemon, loadHostConfig, sanitizeForLlm } = require("../lib/policy-daemon");
 const { createMcpHandler, TOOLS } = require("../lib/mcp-protocol");
 const {
   MAX_PENDING_PER_VAULT,
@@ -27,8 +27,19 @@ const {
   createAlertClient,
 } = require("../lib/alerts");
 const { parseNo1dPayInvoice, buildNo1dPayInvoice } = require("../lib/no1dpay");
-const { expandHomePath } = require("../server");
-const { runBootstrap } = require("../setup");
+const { buildMinimalCliEnv } = require("../lib/cli-env");
+const {
+  resolveVaultCliBinary,
+  PLATFORM_PACKAGES,
+  isUsableBinary,
+  sha256File,
+  verifyBinarySha256,
+} = require("../lib/cli-resolver");
+const { ensurePrivateDir } = require("../lib/bootstrap");
+const winacl = require("../lib/winacl");
+const { expandHomePath, loadDaemonOrDiscovery } = require("../server");
+const { runBootstrap, runRepin, readSecretFile0600, MCP_PACKAGE_SPEC } = require("../setup");
+const { verifyLocalManifests } = require("../../scripts/verify-npm-release");
 
 describe("exact decimal NOID <-> μNOID conversion", () => {
   it("converts exact decimals without float drift", () => {
@@ -561,5 +572,389 @@ describe("MCP protocol & Host Policy Daemon", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("buildMinimalCliEnv preserves required Windows OS vars while stripping secrets and NODE_OPTIONS", () => {
+    const winEnv = buildMinimalCliEnv(
+      {
+        Path: "C:\\Windows\\System32;C:\\Windows",
+        SystemRoot: "C:\\Windows",
+        windir: "C:\\Windows",
+        TEMP: "C:\\Users\\00\\AppData\\Local\\Temp",
+        TMP: "C:\\Users\\00\\AppData\\Local\\Temp",
+        USERPROFILE: "C:\\Users\\00",
+        PATHEXT: ".COM;.EXE;.BAT",
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+        OPENAI_API_KEY: "sk-secret",
+        ANTHROPIC_API_KEY: "sk-ant-secret",
+        NODE_OPTIONS: "--require /evil.js",
+        AWS_SECRET_ACCESS_KEY: "aws-secret",
+      },
+      "win32"
+    );
+    assert.equal(winEnv.SystemRoot, "C:\\Windows");
+    assert.equal(winEnv.WINDIR, "C:\\Windows");
+    assert.equal(winEnv.TEMP, "C:\\Users\\00\\AppData\\Local\\Temp");
+    assert.equal(winEnv.USERPROFILE, "C:\\Users\\00");
+    assert.equal("OPENAI_API_KEY" in winEnv, false);
+    assert.equal("ANTHROPIC_API_KEY" in winEnv, false);
+    assert.equal("NODE_OPTIONS" in winEnv, false);
+    assert.equal("AWS_SECRET_ACCESS_KEY" in winEnv, false);
+
+    const unixEnv = buildMinimalCliEnv(
+      { PATH: "/usr/bin", HOME: "/home/agent", TMPDIR: "/tmp", ANTHROPIC_API_KEY: "secret", NODE_OPTIONS: "--inspect" },
+      "linux"
+    );
+    assert.deepEqual(unixEnv, { PATH: "/usr/bin", HOME: "/home/agent", TMPDIR: "/tmp" });
+  });
+
+  it("supports unconfigured discovery mode (initialize + tools/list) while failing closed on tools/call, explicit missing config, and insecure default config", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-discovery-test-"));
+    try {
+      const missingDefault = path.join(tmpDir, "missing-mcp-host.json");
+      const disc = loadDaemonOrDiscovery({ configPath: missingDefault, explicitConfig: false });
+      assert.equal(disc.configured, false);
+
+      const handle = createMcpHandler(disc.daemon);
+      const init = await handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+      assert.equal(init.result.serverInfo.name, "noid-ai-wallet");
+      const list = await handle({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+      assert.equal(list.result.tools.length, 12);
+
+      const call = await handle({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "wallet_balance", arguments: {} },
+      });
+      assert.equal(call.result.isError, true);
+      const payload = JSON.parse(call.result.content[0].text);
+      assert.equal(payload.status, "unconfigured");
+
+      // Explicit --config missing MUST fail closed (never fall back to discovery mode)
+      assert.throws(() => loadDaemonOrDiscovery({ configPath: missingDefault, explicitConfig: true }));
+
+      // Insecure 0644 implicit default config MUST fail closed on Unix (never mask permission errors)
+      if (process.platform !== "win32") {
+        const badPerm = path.join(tmpDir, "bad-perm.json");
+        fs.writeFileSync(badPerm, JSON.stringify({ vaultPath: "/tmp/v", cliPath: "/tmp/c" }), { mode: 0o644 });
+        fs.chmodSync(badPerm, 0o644);
+        assert.throws(
+          () => loadDaemonOrDiscovery({ configPath: badPerm, explicitConfig: false }),
+          /permissions too permissive/i
+        );
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves optional_dependency binaries cleanly, verifies SHA-256, rejects symlinks, skips monorepo dirs in node_modules, and disables PATH fallback", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-cli-res-"));
+    try {
+      const fakeBin = path.join(tmpDir, "noid-vault-cli");
+      fs.writeFileSync(fakeBin, "#!/bin/sh\n");
+      const fakeSha = sha256File(fakeBin);
+      const resolved = resolveVaultCliBinary({
+        platform: "darwin",
+        arch: "arm64",
+        expectedSha256: fakeSha,
+        resolveFn: (spec) => {
+          if (spec === "@00para/noid-vault-cli-darwin-arm64/bin/noid-vault-cli") return fakeBin;
+          throw new Error("not found");
+        },
+      });
+      assert.equal(resolved.found, true);
+      assert.equal(resolved.source, "optional_dependency");
+      assert.equal(resolved.path, fakeBin);
+      assert.equal(resolved.sha256, fakeSha);
+
+      // M-1: Wrong SHA-256 fails closed
+      assert.throws(
+        () => verifyBinarySha256(fakeBin, "0".repeat(64)),
+        /SHA-256 mismatch/i
+      );
+
+      // M-1: Symlink binary rejected
+      const symBin = path.join(tmpDir, "sym-vault-cli");
+      fs.symlinkSync(fakeBin, symBin);
+      assert.equal(isUsableBinary(symBin), false);
+      assert.throws(() => resolveVaultCliBinary({ cliPath: symBin }), /symlink|non-regular/i);
+
+      // H-2: Missing pinned cliPath MUST fail closed (never fall back to optional_dependency or PATH)
+      const missingPinned = path.join(tmpDir, "does-not-exist-cli");
+      const savedPath = process.env.PATH;
+      process.env.PATH = tmpDir;
+      try {
+        assert.throws(
+          () =>
+            resolveVaultCliBinary({
+              cliPath: missingPinned,
+              resolveFn: () => fakeBin,
+            }),
+          /Pinned cliPath/i
+        );
+      } finally {
+        process.env.PATH = savedPath;
+      }
+
+      // M-1: Inside node_modules, monorepo ../../target/release and ../../bin are skipped and PATH is never searched
+      const fakeRepo = path.join(tmpDir, "fake-repo");
+      const nmBase = path.join(fakeRepo, "node_modules", "@00para", "noid-ai-wallet-mcp", "lib");
+      fs.mkdirSync(nmBase, { recursive: true });
+      const rogueRel = path.join(fakeRepo, "node_modules", "@00para", "target", "release");
+      fs.mkdirSync(rogueRel, { recursive: true });
+      fs.writeFileSync(path.join(rogueRel, "noid-vault-cli"), "#!/bin/sh\n");
+      const rogueBin = path.join(fakeRepo, "node_modules", "@00para", "bin");
+      fs.mkdirSync(rogueBin, { recursive: true });
+      fs.writeFileSync(path.join(rogueBin, "noid-vault-cli"), "#!/bin/sh\n");
+      const prevPath = process.env.PATH;
+      process.env.PATH = tmpDir;
+      try {
+        const miss = resolveVaultCliBinary({
+          platform: "darwin",
+          arch: "arm64",
+          baseDir: nmBase,
+          resolveFn: () => {
+            throw new Error("not found");
+          },
+        });
+        assert.equal(miss.found, false);
+        assert.equal(miss.path, null);
+        assert.ok(miss.hint.includes("@00para/noid-vault-cli-darwin-arm64"));
+      } finally {
+        process.env.PATH = prevPath;
+      }
+
+      // M-1: target/debug is never used even outside node_modules
+      const dbgRepo = path.join(tmpDir, "dbg-repo");
+      const dbgBase = path.join(dbgRepo, "mcp", "lib");
+      const dbgDir = path.join(dbgRepo, "target", "debug");
+      fs.mkdirSync(dbgBase, { recursive: true });
+      fs.mkdirSync(dbgDir, { recursive: true });
+      fs.writeFileSync(path.join(dbgDir, "noid-vault-cli"), "#!/bin/sh\n");
+      const dbgMiss = resolveVaultCliBinary({
+        platform: "darwin",
+        arch: "arm64",
+        baseDir: dbgBase,
+        resolveFn: () => {
+          throw new Error("not found");
+        },
+      });
+      assert.equal(dbgMiss.found, false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces H-2, M-2, M-4, M-5, M-6, L-1, and L-3 security invariants", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-sec-remed-"));
+    try {
+      const cfgDir = path.join(tmpDir, "cfg");
+      fs.mkdirSync(cfgDir, { mode: 0o700 });
+      const fakeCli = path.join(tmpDir, "noid-vault-cli");
+      fs.writeFileSync(fakeCli, "#!/bin/sh\n");
+      const cliSha = sha256File(fakeCli);
+
+      // H-2: Missing pinned cliPath in mcp-host.json fails closed even when noid-vault-cli is on PATH
+      const pinnedMissingCfg = path.join(cfgDir, "missing-cli.json");
+      fs.writeFileSync(
+        pinnedMissingCfg,
+        JSON.stringify({ cliPath: path.join(tmpDir, "missing-bin"), vaultPath: path.join(tmpDir, "v.json") }),
+        { mode: 0o600 }
+      );
+      const savedPath = process.env.PATH;
+      process.env.PATH = tmpDir;
+      try {
+        assert.throws(() => loadHostConfig(pinnedMissingCfg), /Pinned cliPath/i);
+      } finally {
+        process.env.PATH = savedPath;
+      }
+
+      // M-2: cliSha256 mismatch in mcp-host.json fails closed; matching cliSha256 succeeds
+      const goodCfgPath = path.join(cfgDir, "good.json");
+      fs.writeFileSync(
+        goodCfgPath,
+        JSON.stringify({ cliPath: fakeCli, cliSha256: cliSha, vaultPath: path.join(tmpDir, "v.json") }),
+        { mode: 0o600 }
+      );
+      assert.equal(loadHostConfig(goodCfgPath).cliSha256, cliSha);
+      const badShaCfg = path.join(cfgDir, "bad-sha.json");
+      fs.writeFileSync(
+        badShaCfg,
+        JSON.stringify({ cliPath: fakeCli, cliSha256: "f".repeat(64), vaultPath: path.join(tmpDir, "v.json") }),
+        { mode: 0o600 }
+      );
+      assert.throws(() => loadHostConfig(badShaCfg), /SHA-256 mismatch/i);
+
+      // L-1: Symlinked parent config dir rejected
+      const symParent = path.join(tmpDir, "sym-cfg");
+      fs.symlinkSync(cfgDir, symParent);
+      assert.throws(
+        () => loadHostConfig(path.join(symParent, "good.json")),
+        /parent directory must be a real non-symlink/i
+      );
+
+      // M-4: Windows check rejects non-owner-only parent ACL and symlinked files before reading
+      const badAclWin = { checkOwnerOnly: () => ({ ok: false, why: "open to others" }) };
+      assert.throws(
+        () => loadHostConfig(goodCfgPath, { platform: "win32", winacl: badAclWin }),
+        /not owner-only/i
+      );
+      const symCfgFile = path.join(cfgDir, "sym.json");
+      fs.symlinkSync(goodCfgPath, symCfgFile);
+      assert.throws(
+        () => loadHostConfig(symCfgFile, { platform: "win32", winacl: { checkOwnerOnly: () => ({ ok: true }) } }),
+        /symlink|reparse/i
+      );
+      const passFile = path.join(cfgDir, "backup.pass");
+      fs.writeFileSync(passFile, "offline-passphrase-123456\n", { mode: 0o600 });
+      assert.throws(
+        () => readSecretFile0600(passFile, { platform: "win32", winacl: badAclWin }),
+        /not owner-only/i
+      );
+      const symPass = path.join(cfgDir, "sym.pass");
+      fs.symlinkSync(passFile, symPass);
+      assert.throws(
+        () => readSecretFile0600(symPass, { platform: "win32", winacl: { checkOwnerOnly: () => ({ ok: true }) } }),
+        /symlink|reparse/i
+      );
+
+      // M-5: ensurePrivateDir enforces mode 0700 and rejects symlinks
+      if (process.platform !== "win32") {
+        const privDir = path.join(tmpDir, "priv");
+        fs.mkdirSync(privDir, { mode: 0o755 });
+        fs.chmodSync(privDir, 0o755);
+        ensurePrivateDir(privDir);
+        assert.equal(fs.lstatSync(privDir).mode & 0o077, 0);
+        assert.throws(() => ensurePrivateDir(symParent), /symlink/i);
+      }
+
+      // L-3: winacl.makeOwnerOnlyDir caches successful Windows hardening per resolved path with 60s TTL
+      winacl.clearOwnerOnlyDirCache();
+      let execCalls = 0;
+      let fakeNow = 1_000_000;
+      const fakeFs = {
+        mkdirSync() {},
+        lstatSync() {
+          return { isSymbolicLink: () => false, isDirectory: () => true };
+        },
+      };
+      const fakeExec = (file) => {
+        execCalls++;
+        if (String(file).includes("powershell")) {
+          return "O:S-1-5-21-1-2-3-1000G:S-1-5-18D:P(A;OICI;FA;;;S-1-5-21-1-2-3-1000)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+        }
+        return "";
+      };
+      const winOpts = {
+        platform: "win32",
+        fs: fakeFs,
+        env: { SystemRoot: "C:\\Windows" },
+        userSid: "S-1-5-21-1-2-3-1000",
+        exec: fakeExec,
+        now: () => fakeNow,
+      };
+      winacl.makeOwnerOnlyDir("C:\\Users\\test\\noid-cache-dir", winOpts);
+      const afterFirst = execCalls;
+      assert.ok(afterFirst >= 2);
+      fakeNow += winacl.OWNER_ONLY_CACHE_TTL_MS - 1;
+      winacl.makeOwnerOnlyDir("C:\\Users\\test\\noid-cache-dir\\", winOpts);
+      assert.equal(execCalls, afterFirst, "second call inside TTL on cached Windows dir must not spawn subprocesses");
+      fakeNow += 2;
+      winacl.makeOwnerOnlyDir("C:\\Users\\test\\noid-cache-dir\\", winOpts);
+      const afterExpiry = execCalls;
+      assert.ok(afterExpiry > afterFirst, "cache entry must expire after 60s TTL");
+      winacl.clearOwnerOnlyDirCache();
+      winacl.makeOwnerOnlyDir("C:\\Users\\test\\noid-cache-dir", winOpts);
+      assert.ok(execCalls > afterExpiry, "clearing cache must re-verify dir");
+
+      // Upgrade `repin` command: updates cliSha256 atomically (0600), preserves existing fields, fails closed on bad perms/symlinks
+      const repinCfgPath = path.join(cfgDir, "repin.json");
+      const oldSha = "a".repeat(64);
+      fs.writeFileSync(
+        repinCfgPath,
+        JSON.stringify({ cliPath: "auto", cliSha256: oldSha, vaultPath: path.join(tmpDir, "v.json"), vaultId: "v-1" }),
+        { mode: 0o600 }
+      );
+      const repinRes = runRepin(
+        { configPath: repinCfgPath },
+        {
+          resolveCliOpts: {
+            platform: "darwin",
+            arch: "arm64",
+            resolveFn: (spec) => {
+              if (spec === "@00para/noid-vault-cli-darwin-arm64/bin/noid-vault-cli") return fakeCli;
+              throw new Error("not found");
+            },
+          },
+        }
+      );
+      assert.equal(repinRes.ok, true);
+      assert.equal(repinRes.old_cli_sha256, oldSha);
+      assert.equal(repinRes.cli_sha256, cliSha);
+      assert.equal(repinRes.updated, true);
+      const repinned = JSON.parse(fs.readFileSync(repinCfgPath, "utf8"));
+      assert.equal(repinned.cliPath, "auto");
+      assert.equal(repinned.cliSha256, cliSha);
+      assert.equal(repinned.vaultId, "v-1");
+      if (process.platform !== "win32") {
+        assert.equal(fs.lstatSync(repinCfgPath).mode & 0o077, 0);
+        const badRepin = path.join(cfgDir, "repin-0644.json");
+        fs.writeFileSync(badRepin, JSON.stringify({ cliPath: fakeCli, vaultPath: path.join(tmpDir, "v.json") }), { mode: 0o644 });
+        fs.chmodSync(badRepin, 0o644);
+        assert.throws(() => runRepin({ configPath: badRepin }), /permissions too permissive/i);
+      }
+      assert.throws(() => runRepin({ configPath: path.join(symParent, "repin.json") }), /parent directory must be a real non-symlink/i);
+      assert.throws(() => runRepin({ configPath: repinCfgPath, cliPath: path.join(tmpDir, "missing-bin") }), /Pinned cliPath/i);
+
+      // M-6: verify setup.js CLI pin matches @00para/noid-ai-wallet-mcp@1.0.2
+      assert.equal(MCP_PACKAGE_SPEC, "@00para/noid-ai-wallet-mcp@1.0.2");
+    } finally {
+      winacl.clearOwnerOnlyDirCache();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps scoped npm packages, release guard, Official MCP Registry server.json, site manifest, Smithery, Glama, and LICENSE consistent", () => {
+    const repoRoot = path.resolve(__dirname, "..", "..");
+    const guard = verifyLocalManifests(repoRoot);
+    assert.equal(guard.ok, true, `verify-npm-release failed: ${guard.errors.join("; ")}`);
+    assert.equal(guard.packages.length, 5);
+    assert.ok(guard.packages.every((p) => p.startsWith("@00para/")));
+
+    const mcpPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "mcp", "package.json"), "utf8"));
+    const rootServer = JSON.parse(fs.readFileSync(path.join(repoRoot, "server.json"), "utf8"));
+    const mcpServer = JSON.parse(fs.readFileSync(path.join(repoRoot, "mcp", "server.json"), "utf8"));
+    const siteServer = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, "deploy", "site", "www", ".well-known", "mcp", "server.json"), "utf8")
+    );
+
+    assert.deepEqual(rootServer, mcpServer);
+    assert.deepEqual(rootServer, siteServer);
+    assert.equal(rootServer.name, "io.github.00Para/noid-ai-wallet");
+    assert.equal(mcpPkg.name, "@00para/noid-ai-wallet-mcp");
+    assert.equal(mcpPkg.mcpName, rootServer.name);
+    assert.ok(rootServer.description.length >= 1 && rootServer.description.length <= 100);
+    assert.equal(rootServer.packages[0].registryType, "npm");
+    assert.equal(rootServer.packages[0].identifier, mcpPkg.name);
+    assert.equal(rootServer.packages[0].version, mcpPkg.version);
+    assert.equal(rootServer.repository.url, "https://github.com/00Para/noid-ai-wallet");
+
+    for (const pkgName of Object.values(PLATFORM_PACKAGES)) {
+      assert.ok(pkgName.startsWith("@00para/"));
+      assert.equal(mcpPkg.optionalDependencies[pkgName], mcpPkg.version);
+    }
+
+    assert.equal(
+      fs.readFileSync(path.join(repoRoot, "LICENSE"), "utf8"),
+      fs.readFileSync(path.join(repoRoot, "mcp", "LICENSE"), "utf8")
+    );
+    const glama = JSON.parse(fs.readFileSync(path.join(repoRoot, "glama.json"), "utf8"));
+    assert.ok(glama.maintainers.includes("00Para"));
+    assert.ok(fs.readFileSync(path.join(repoRoot, "smithery.yaml"), "utf8").includes("@00para/noid-ai-wallet-mcp@1.0.2"));
+    const dockerfile = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+    assert.ok(dockerfile.includes("USER node"));
+    assert.ok(dockerfile.includes("@sha256:"));
   });
 });

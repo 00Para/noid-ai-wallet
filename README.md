@@ -5,7 +5,7 @@
 **The first post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for AI agents. Prompt-injection proof. Zero custodian. Autonomous-ready.**
 
 - **Website & Agent Discovery:** `https://no1dwallet.tech` (`/SKILL.md`, `/llms.txt`, `/.well-known/mcp/server.json`)
-- **Releases & Checksums:** `https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.1`
+- **Releases & Checksums:** `https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.2`
 
 ## Why NOID AI Wallet
 
@@ -36,9 +36,19 @@ Connecting AI agents (Claude, Cursor, Antigravity, OpenClaw, or headless autonom
 - `mcp/` — Zero-dependency drop-in stdio MCP server exposing 12 autonomous tools (`wallet_balance`, `wallet_pay`, `wallet_pay_invoice`, `wallet_receive_address`, `wallet_receipts`, `wallet_escrow_create`, `wallet_escrow_claim`, `wallet_escrow_refund`, `wallet_subscribe`, `wallet_subscription_pull`, `wallet_subscription_cancel`, `wallet_contracts`), `no1dpay:` x402 invoice parser, headless bootstrap CLI (`mcp/setup.js`), Telegram/webhook alerts, human approval bridge, and 1-click configs for Claude Desktop, Cursor, Antigravity, and OpenClaw.
 - `desktop/` — Hardened T1 institutional Electron terminal UI (`no1d://app/`, self-hosted Space Grotesk / Inter / JetBrains Mono, `contextIsolation`, `sandbox`, strict CSP, zero `innerHTML`, split-pane Vault Provisioner, 4-cell telemetry strip, expandable L1 receipt proof drawers, 1-click Cold Refund/Cancel/Unlock, 1-click MCP Auto-Installer, No1d Swap top-up funnel, and standalone macOS `.dmg` `electron-builder` config with strict Hardened Runtime entitlements).
 
-## Zero-Touch AI Agent Self-Setup
+## Zero-Touch AI Agent Self-Setup (1-Line `npx` or Source)
 
 ```bash
+# Option A: One-line npx setup (after npm publish)
+npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup \
+  --data-dir ~/.noid-agent \
+  --recovery-key <YOUR_COLD_PARANO1D_ADDRESS> \
+  --rpc https://rpc1.no1dwallet.tech \
+  --rpc https://rpc2.no1dwallet.tech \
+  --budget-noid 50 \
+  --reserve-noid 10
+
+# Option B: From local source checkout
 node mcp/setup.js \
   --data-dir ~/.noid-agent \
   --recovery-key <YOUR_COLD_PARANO1D_ADDRESS> \
@@ -47,7 +57,7 @@ node mcp/setup.js \
   --budget-noid 50 \
   --reserve-noid 10
 ```
-*(Or pass `--rpc http://127.0.0.1:9601` to bind exclusively to your own local Parano1d node. Agent discovery & docs: `https://no1dwallet.tech`.)*
+*(Or pass `--rpc http://127.0.0.1:9601` to bind exclusively to your own local Parano1d node. Agent discovery & docs: `https://no1dwallet.tech` · MCP Registry ID: `io.github.00Para/noid-ai-wallet`.)*
 
 ## Quick Verification
 

@@ -16,10 +16,13 @@ const fs = require("fs");
 const path = require("path");
 
 const { parseNoidToMicro, formatMicroToNoid, formatApproxBlocksTime } = require("./amount");
+const { buildMinimalCliEnv } = require("./cli-env");
+const { resolveVaultCliBinary, isUsableBinary, verifyBinarySha256, SHA256_RE } = require("./cli-resolver");
 const { validateRpcEndpoints } = require("./remote");
 const { createApprovalTicket, waitForHumanDecision } = require("./approval-bridge");
 const { createAlertClient } = require("./alerts");
 const { parseNo1dPayInvoice, buildNo1dPayInvoice } = require("./no1dpay");
+const winacl = require("./winacl");
 
 const PARANO1D_BLOCK_TIME_SEC = 30;
 const MAX_CLI_STDOUT_BYTES = 4 * 1024 * 1024;
@@ -65,16 +68,37 @@ function validateMemoBasic(raw) {
   return raw;
 }
 
-function loadHostConfig(configPath) {
+function loadHostConfig(configPath, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const fsMod = opts.fs || fs;
+  const winaclMod = opts.winacl || winacl;
+  const resolvedConfigPath = path.resolve(configPath);
+  const parentDir = path.dirname(resolvedConfigPath);
+  // L-1: Reject symlinked parent config directory (missing dir preserves ENOENT for discovery mode).
+  const parentSt = fsMod.lstatSync(parentDir);
+  if (parentSt.isSymbolicLink() || !parentSt.isDirectory()) {
+    throw new Error("host config parent directory must be a real non-symlink directory");
+  }
+  // M-4: On Windows, reject symlink/reparse point files and require owner-only parent ACL before reading.
+  if (platform === "win32") {
+    const fileSt = fsMod.lstatSync(resolvedConfigPath);
+    if (fileSt.isSymbolicLink() || !fileSt.isFile()) {
+      throw new Error("host config must be a regular file (symlinks/reparse points refused)");
+    }
+    const acl = winaclMod.checkOwnerOnly(parentDir);
+    if (!acl || !acl.ok) {
+      throw new Error(`host config directory is not owner-only: ${(acl && acl.why) || "unknown"}`);
+    }
+  }
   // H10: Open with O_NOFOLLOW + fstatSync (0600, regular file, nlink === 1, owner UID) to eliminate TOCTOU.
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-  const fd = fs.openSync(configPath, flags);
+  const flags = fsMod.constants.O_RDONLY | (fsMod.constants.O_NOFOLLOW || 0);
+  const fd = fsMod.openSync(resolvedConfigPath, flags);
   let rawText;
   try {
-    const st = fs.fstatSync(fd);
+    const st = fsMod.fstatSync(fd);
     if (!st.isFile()) throw new Error("host config must be a regular file");
     if (st.size > 256 * 1024) throw new Error("host config exceeds 256 KiB limit");
-    if (process.platform !== "win32") {
+    if (platform !== "win32") {
       if (st.nlink > 1) throw new Error("host config must not be hardlinked");
       if ((st.mode & 0o077) !== 0) {
         throw new Error("host config permissions too permissive (expected 0600)");
@@ -86,21 +110,49 @@ function loadHostConfig(configPath) {
     const buf = Buffer.alloc(st.size);
     let off = 0;
     while (off < st.size) {
-      const n = fs.readSync(fd, buf, off, st.size - off, off);
+      const n = fsMod.readSync(fd, buf, off, st.size - off, off);
       if (n <= 0) break;
       off += n;
     }
     rawText = buf.slice(0, off).toString("utf8");
   } finally {
-    fs.closeSync(fd);
+    fsMod.closeSync(fd);
   }
   const cfg = JSON.parse(rawText);
   if (!cfg || typeof cfg !== "object") throw new Error("host config must be a JSON object");
-  if (!cfg.cliPath || typeof cfg.cliPath !== "string") {
-    throw new Error("host config missing cliPath");
-  }
   if (!cfg.vaultPath || typeof cfg.vaultPath !== "string") {
     throw new Error("host config missing vaultPath");
+  }
+  let cliSha256 = null;
+  if (cfg.cliSha256 !== undefined && cfg.cliSha256 !== null && cfg.cliSha256 !== "") {
+    if (typeof cfg.cliSha256 !== "string" || !SHA256_RE.test(cfg.cliSha256)) {
+      throw new Error("host config cliSha256 must be a 64-character hex string");
+    }
+    cliSha256 = cfg.cliSha256.toLowerCase();
+  }
+  // H-2 + M-1 + M-2: Explicit cliPath (!== "auto") MUST exist as a regular non-symlink file; NEVER fall back.
+  let resolvedCliPath = null;
+  if (cfg.cliPath !== undefined && cfg.cliPath !== null && cfg.cliPath !== "" && cfg.cliPath !== "auto") {
+    if (typeof cfg.cliPath !== "string") {
+      throw new Error("host config cliPath must be a string path or 'auto'");
+    }
+    const candidate = path.resolve(cfg.cliPath);
+    if (!isUsableBinary(candidate)) {
+      throw new Error("Pinned cliPath is missing, non-regular, or a symlink");
+    }
+    if (cliSha256) {
+      verifyBinarySha256(candidate, cliSha256);
+    }
+    resolvedCliPath = candidate;
+  } else {
+    const auto = resolveVaultCliBinary({
+      expectedSha256: cliSha256,
+      ...(opts.resolveCliOpts || {}),
+    });
+    if (!auto.found) {
+      throw new Error(auto.hint || "host config missing cliPath and no noid-vault-cli binary found");
+    }
+    resolvedCliPath = auto.path;
   }
   const rpcs = Array.isArray(cfg.rpcUrls) ? cfg.rpcUrls : [];
   if (rpcs.length > 0) {
@@ -108,7 +160,8 @@ function loadHostConfig(configPath) {
     if (rpcErr) throw new Error(`invalid rpcUrls: ${rpcErr}`);
   }
   return {
-    cliPath: path.resolve(cfg.cliPath),
+    cliPath: resolvedCliPath,
+    cliSha256,
     vaultId: typeof cfg.vaultId === "string" && cfg.vaultId ? cfg.vaultId : null,
     vaultPath: path.resolve(cfg.vaultPath),
     shardPaths: Array.isArray(cfg.shardPaths) ? cfg.shardPaths.map((p) => path.resolve(p)) : [],
@@ -140,13 +193,21 @@ function loadHostConfig(configPath) {
   };
 }
 
-function defaultRunCli(cliPath, args, { timeoutMs = DEFAULT_CLI_TIMEOUT_MS } = {}) {
+function defaultRunCli(cliPath, args, { timeoutMs = DEFAULT_CLI_TIMEOUT_MS, cliSha256 = null } = {}) {
   return new Promise((resolve, reject) => {
-    const minimalEnv = {
-      PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
-      HOME: process.env.HOME || "",
-      TMPDIR: process.env.TMPDIR || "/tmp",
-    };
+    try {
+      if (!isUsableBinary(cliPath)) {
+        reject(new Error("CLI binary is missing, non-regular, or a symlink"));
+        return;
+      }
+      if (cliSha256) {
+        verifyBinarySha256(cliPath, cliSha256);
+      }
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const minimalEnv = buildMinimalCliEnv();
     execFile(
       cliPath,
       args,
@@ -173,7 +234,15 @@ function defaultRunCli(cliPath, args, { timeoutMs = DEFAULT_CLI_TIMEOUT_MS } = {
 }
 
 function createHostDaemon(config, deps = {}) {
-  const runCli = deps.runCli || defaultRunCli;
+  const runCli = deps.runCli
+    ? (cliPath, args, opts) => {
+        if (config.cliSha256) {
+          verifyBinarySha256(cliPath, config.cliSha256);
+        }
+        return deps.runCli(cliPath, args, opts);
+      }
+    : (cliPath, args, opts) =>
+        defaultRunCli(cliPath, args, { ...(opts || {}), cliSha256: config.cliSha256 || null });
   const approvalBridge = deps.approvalBridge || { createApprovalTicket, waitForHumanDecision };
   const alertClient = deps.alertClient || (config.alertsConfigPath ? createAlertClient(config.alertsConfigPath) : null);
 
@@ -189,15 +258,29 @@ function createHostDaemon(config, deps = {}) {
   const MIN_V2_1_TIP = 279_370;
 
   function ensurePrivateDir(dir) {
+    if (process.platform === "win32") {
+      winacl.makeOwnerOnlyDir(dir);
+      return;
+    }
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") {
-      const st = fs.lstatSync(dir);
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        throw new Error("Refusing symlink or non-directory contracts path");
-      }
-      if (typeof process.getuid === "function" && st.uid === process.getuid() && (st.mode & 0o077) !== 0) {
-        fs.chmodSync(dir, 0o700);
-      }
+    let st = fs.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()) {
+      throw new Error("Refusing symlink or non-directory contracts path");
+    }
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error("Contracts directory owner uid mismatch");
+    }
+    if ((st.mode & 0o077) !== 0) {
+      fs.chmodSync(dir, 0o700);
+      st = fs.lstatSync(dir);
+    }
+    if (
+      !st.isDirectory() ||
+      st.isSymbolicLink() ||
+      (typeof process.getuid === "function" && st.uid !== process.getuid()) ||
+      (st.mode & 0o077) !== 0
+    ) {
+      throw new Error("Contracts directory failed ownership or 0700 mode check");
     }
   }
 

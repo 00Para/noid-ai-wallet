@@ -1,0 +1,59 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.00Para/noid-ai-wallet",
+  "title": "NOID AI Wallet",
+  "description": "Post-quantum Parano1d L1 spending-limit wallet for AI agents with escrows & no1dpay x402.",
+  "version": "1.0.2",
+  "websiteUrl": "https://no1dwallet.tech",
+  "repository": {
+    "url": "https://github.com/00Para/noid-ai-wallet",
+    "source": "github",
+    "subfolder": "mcp"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@00para/noid-ai-wallet-mcp",
+      "version": "1.0.2",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--config",
+          "description": "Path to local 0600 mcp-host.json config (defaults to ~/.noid-agent/mcp-host.json).",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "license": "MIT",
+      "tools": [
+        "wallet_balance",
+        "wallet_pay",
+        "wallet_pay_invoice",
+        "wallet_receive_address",
+        "wallet_receipts",
+        "wallet_escrow_create",
+        "wallet_escrow_claim",
+        "wallet_escrow_refund",
+        "wallet_subscribe",
+        "wallet_subscription_pull",
+        "wallet_subscription_cancel",
+        "wallet_contracts"
+      ],
+      "security": {
+        "custody": "non-custodial-l1-consensus",
+        "postQuantum": true,
+        "secretsInLlmContext": false,
+        "remoteUnfreezeAllowed": false
+      }
+    }
+  }
+}

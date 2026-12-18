@@ -82,6 +82,16 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     const indexHtml = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
     assert.ok(indexHtml.includes('id="create-vault-form"') && indexHtml.includes("novalidate"));
     assert.ok(indexHtml.includes('id="btn-setup-rpc-public"'));
+    // L-6 + Info wording regression assertions:
+    assert.ok(appSrc.includes("(?<![\\d.,])(\\d+)"));
+    assert.ok(appSrc.includes("raw_detail"));
+    assert.ok(!indexHtml.includes("AUTO-REFUND") && indexHtml.includes("COLD REFUND"));
+    assert.ok(indexHtml.includes("MCP ARMED · 12 TOOLS") && appSrc.includes("MCP ARMED · 12 TOOLS"));
+    // L-2 regression assertion: requireMcpLib checks MODULE_NOT_FOUND and forbids fallback in packaged apps
+    const bridgeSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "bridge.js"), "utf8");
+    const winaclShimSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "winacl.js"), "utf8");
+    assert.ok(bridgeSrc.includes("MODULE_NOT_FOUND") && bridgeSrc.includes("isPackagedRuntime"));
+    assert.ok(winaclShimSrc.includes("MODULE_NOT_FOUND") && winaclShimSrc.includes("isPackagedRuntime"));
     // 4) Packaged macOS app flips strict Electron V1 security fuses and attaches strict entitlements + hardened runtime.
     const afterPackSrc = fs.readFileSync(path.join(__dirname, "..", "build", "afterPack.js"), "utf8");
     assert.ok(afterPackSrc.includes("RunAsNode]: false"));
@@ -96,13 +106,20 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     const adhocEnt = fs.readFileSync(path.join(__dirname, "..", "build", "entitlements.mac.adhoc.plist"), "utf8");
     assert.ok(!adhocEnt.includes("allow-dyld-environment-variables"));
     assert.ok(!adhocEnt.includes("get-task-allow"));
-    // 5) H-2 regression: server.json manifests must NOT advertise an unclaimed npm package name
+    // 5) H-2 regression: server.json manifests must match mcp/package.json (name, mcpName, version)
+    //    NOTE: Do NOT push public references to unscoped npm names until those packages are claimed/published on npm.
+    const mcpPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "mcp", "package.json"), "utf8"));
     for (const mf of [
+      path.join(REPO_ROOT, "server.json"),
       path.join(REPO_ROOT, "mcp", "server.json"),
       path.join(REPO_ROOT, "deploy", "site", "www", ".well-known", "mcp", "server.json"),
     ]) {
       const manifest = JSON.parse(fs.readFileSync(mf, "utf8"));
-      assert.equal(manifest.packages, undefined, `${mf} must not advertise unclaimed npm packages`);
+      assert.equal(manifest.name, mcpPkg.mcpName, `${mf} name must match mcp/package.json mcpName`);
+      assert.ok(Array.isArray(manifest.packages) && manifest.packages.length === 1, `${mf} must declare npm package`);
+      assert.equal(manifest.packages[0].registryType, "npm");
+      assert.equal(manifest.packages[0].identifier, mcpPkg.name);
+      assert.equal(manifest.packages[0].version, mcpPkg.version);
     }
   });
 });
@@ -208,8 +225,10 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       };
       walk(tmpDir);
 
-      // H1 assertion: RPC endpoints persisted in 0600 rpc-endpoints.json
+      // H1 + cliSha256 assertion: RPC endpoints persisted in 0600 rpc-endpoints.json and cliSha256 pinned in mcp-host.json
       assert.ok(fs.existsSync(bridge.paths.rpcFilePath));
+      const desktopHostCfg = JSON.parse(fs.readFileSync(bridge.paths.mcpHostConfigPath, "utf8"));
+      assert.match(desktopHostCfg.cliSha256, /^[0-9a-f]{64}$/);
 
       // Dashboard state loads cleanly (offline fallback when no local node is listening)
       const dash = await bridge.getDashboardState("demo-agent");
@@ -435,6 +454,41 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       assert.ok(fs.existsSync(boot.backup_path));
       assert.ok(fs.existsSync(boot.mcp_config_path));
       assert.ok(boot.mcp_server_entry.command.includes("node"));
+      // M-2 assertion: cliSha256 recorded in mcp-host.json
+      const hostCfg = JSON.parse(fs.readFileSync(boot.mcp_config_path, "utf8"));
+      assert.match(hostCfg.cliSha256, /^[0-9a-f]{64}$/);
+      assert.deepEqual(boot.npx_mcp_entry.args, [
+        "-y",
+        "@00para/noid-ai-wallet-mcp@1.0.2",
+        "--config",
+        boot.mcp_config_path,
+      ]);
+
+      // M-6 assertion: supplying --backup-passphrase-file MUST default auto-backup refresh to false
+      const offlinePassFile = path.join(tmpDir, "offline-backup.pass");
+      fs.writeFileSync(offlinePassFile, "offline-only-backup-secret-12345\n", { mode: 0o600 });
+      const offlineDir = path.join(tmpDir, "offline-agent");
+      const offlineBoot = await runBootstrap({
+        dataDir: offlineDir,
+        vaultId: "offline-bak-agent",
+        label: "Offline Backup Agent",
+        recoveryKey: coldCreated.recoveryAddress,
+        budgetNoid: "25",
+        periodBlocks: 2880,
+        reserveNoid: "5",
+        startHeight: 300_000,
+        durationDays: 14,
+        cliPath: CLI_BIN,
+        backupPassphraseFile: offlinePassFile,
+        fastKdf: false,
+      });
+      assert.equal(offlineBoot.ok, true);
+      assert.equal(offlineBoot.auto_backup_refresh, false);
+      assert.equal(
+        fs.existsSync(path.join(offlineDir, "backups", "offline-bak-agent.auto-backup.pass")),
+        false,
+        "offline backup passphrase must NOT be copied to disk by default"
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

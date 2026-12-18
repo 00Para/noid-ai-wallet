@@ -6,13 +6,13 @@
 - Chain: Parano1d L1 (`period_budget_wallet`, `timelocked_vault`, `refundable_payment`, `recurring_payment`)
 - Cryptography: Post-quantum `noid_gkr` V3/V4 authorization + `Argon2id` + `XChaCha20-Poly1305` `.no1dbackup`
 - Block time: 30s (`120 blocks = 1h`, `2880 blocks = 24h`, `18 blocks ≈ 9m finality`)
-- Agent interface: Zero-dependency MCP stdio server (`mcp/server.js`) exposing 12 autonomous tools
+- Agent interface: Zero-dependency MCP stdio server (`npx -y @00para/noid-ai-wallet-mcp@1.0.2` / `mcp/server.js`) exposing 12 autonomous tools (`io.github.00Para/noid-ai-wallet`)
 - Invoice protocol: Parano1d native x402 (`no1dpay:<addr>?amount=<noid>[&memo=...][&escrow_blocks=... | &sub_period=...&sub_cycles=...]`)
 
 ## Key Entrypoints
 - [README.md](./README.md): Architecture, security invariants, and build/test commands
 - [SKILL.md](./SKILL.md): Complete autonomous agent skill (setup, 12 MCP tools, `no1dpay:` x402, operating rules)
-- [mcp/server.json](./mcp/server.json): MCP Registry manifest
+- [server.json](./server.json): Official MCP Registry manifest (`io.github.00Para/noid-ai-wallet`)
 - [mcp/setup.js](./mcp/setup.js): 1-command headless AI wallet bootstrap (zero GUI)
 - [mcp/server.js](./mcp/server.js): Drop-in stdio MCP server (`--config <path>`, `--doctor`)
 - [mcp/lib/no1dpay.js](./mcp/lib/no1dpay.js): Strict `no1dpay:` x402 URI parser & builder

@@ -13,3 +13,7 @@ desktop/stage-bin/
 *.successors.jsonl
 !Cargo.lock
 .env
+/dist-npm/
+/dist-mcp/
+/mcp/bin/
+*.tgz

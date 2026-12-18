@@ -19,6 +19,7 @@ const net = require("net");
 const path = require("path");
 
 const { remoteUrlProblem } = require("./remote");
+const winacl = require("./winacl");
 
 const TELEGRAM_HOST = "api.telegram.org";
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -250,8 +251,10 @@ function saveAlertsConfig(filePath, next) {
     lastUpdateId: next && Number.isInteger(next.lastUpdateId) ? next.lastUpdateId : 0,
   };
   const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
+  if (process.platform === "win32") {
+    winacl.makeOwnerOnlyDir(dir);
+  } else {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const dst = fs.lstatSync(dir);
     if (dst.isSymbolicLink() || !dst.isDirectory()) {
       throw new Error("alerts config parent must be a real directory");

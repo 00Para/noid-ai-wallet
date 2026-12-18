@@ -5,13 +5,20 @@
  * Supports both newline-delimited JSON-RPC (MCP standard stdio) and Content-Length framed messages.
  *
  * Usage:
- *   node mcp/server.js --config /path/to/mcp-host.json [--doctor]
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 [--config /path/to/mcp-host.json] [--doctor]
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup --data-dir ~/.noid-agent --recovery-key <cold_o1_addr>
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 repin [--config ~/.noid-agent/mcp-host.json] [--cli-path <bin|auto>]
  */
 
 const os = require("os");
 const path = require("path");
 const { loadHostConfig, createHostDaemon, sanitizeForLlm } = require("./lib/policy-daemon");
-const { createMcpHandler } = require("./lib/mcp-protocol");
+const { createMcpHandler, SERVER_INFO } = require("./lib/mcp-protocol");
+const { resolveVaultCliBinary } = require("./lib/cli-resolver");
+
+function defaultHostConfigPath() {
+  return path.join(os.homedir(), ".noid-agent", "mcp-host.json");
+}
 
 function expandHomePath(p) {
   if (typeof p === "string" && (p.startsWith("~/") || p.startsWith("~\\"))) {
@@ -21,23 +28,104 @@ function expandHomePath(p) {
 }
 
 function parseArgs(argv) {
+  if (argv[0] === "setup") {
+    return { subcommand: "setup", rest: argv.slice(1) };
+  }
+  if (argv[0] === "repin") {
+    return { subcommand: "repin", rest: argv.slice(1) };
+  }
   let configPath = null;
+  let explicitConfig = false;
   let doctor = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--config") {
-      configPath = expandHomePath(argv[++i]);
+      const next = argv[++i];
+      if (!next) throw new Error("Missing value for --config");
+      configPath = expandHomePath(next);
+      explicitConfig = true;
     } else if (a === "--doctor") {
       doctor = true;
+    } else if (a === "-v" || a === "--version") {
+      process.stdout.write(`${SERVER_INFO.version}\n`);
+      process.exit(0);
     } else if (a === "-h" || a === "--help") {
-      process.stderr.write("Usage: noid-ai-wallet-mcp --config <host-config.json> [--doctor]\n");
+      process.stderr.write(
+        "Usage:\n" +
+          "  @00para/noid-ai-wallet-mcp [--config <host-config.json>] [--doctor]\n" +
+          "  @00para/noid-ai-wallet-mcp setup --data-dir ~/.noid-agent --recovery-key <cold_o1_addr>\n" +
+          "  @00para/noid-ai-wallet-mcp repin [--config <host-config.json>] [--cli-path <bin|auto>]\n"
+      );
       process.exit(0);
     } else {
       throw new Error(`Unknown flag: ${a}`);
     }
   }
-  if (!configPath) throw new Error("Missing required --config <host-config.json>");
-  return { configPath, doctor };
+  if (!configPath && process.env.NOID_MCP_CONFIG && process.env.NOID_MCP_CONFIG.trim()) {
+    configPath = expandHomePath(process.env.NOID_MCP_CONFIG.trim());
+    explicitConfig = true;
+  }
+  return {
+    subcommand: null,
+    configPath: configPath || defaultHostConfigPath(),
+    explicitConfig,
+    doctor,
+  };
+}
+
+/**
+ * Unconfigured discovery-only daemon: allows MCP clients and registries to complete
+ * `initialize`, `ping`, and `tools/list` cleanly without an existing vault, while
+ * failing closed on every `tools/call` with clear non-secret setup instructions.
+ */
+function createUnconfiguredDaemon() {
+  const failClosed = async () => ({
+    ok: false,
+    status: "unconfigured",
+    block_code: "unconfigured",
+    message:
+      `NOID AI Wallet host config not found. Run \`npx -y @00para/noid-ai-wallet-mcp@${SERVER_INFO.version} setup --data-dir ~/.noid-agent --recovery-key <OWNER_COLD_O1_ADDRESS>\` or pass \`--config <host-config.json>\`.`,
+  });
+  return {
+    walletBalance: failClosed,
+    walletPay: failClosed,
+    walletPayInvoice: failClosed,
+    walletReceiveAddress: failClosed,
+    walletReceipts: failClosed,
+    walletEscrowCreate: failClosed,
+    walletEscrowClaim: failClosed,
+    walletEscrowRefund: failClosed,
+    walletSubscribe: failClosed,
+    walletSubscriptionPull: failClosed,
+    walletSubscriptionCancel: failClosed,
+    walletContracts: failClosed,
+    doctor: async () => {
+      const cli = resolveVaultCliBinary();
+      return {
+        ok: false,
+        configured: false,
+        cli_found: cli.found,
+        cli_source: cli.source,
+        message:
+          `No mcp-host.json found at default location. Run \`npx -y @00para/noid-ai-wallet-mcp@${SERVER_INFO.version} setup --data-dir ~/.noid-agent --recovery-key <OWNER_COLD_O1_ADDRESS>\` or pass \`--config <path>\`.`,
+        ...(cli.found ? {} : { cli_hint: cli.hint }),
+      };
+    },
+  };
+}
+
+function loadDaemonOrDiscovery({ configPath, explicitConfig }) {
+  try {
+    const config = loadHostConfig(configPath);
+    return { configured: true, daemon: createHostDaemon(config) };
+  } catch (err) {
+    // Only allow unconfigured discovery mode when no explicit config was passed AND
+    // the default file simply does not exist (never mask bad permissions, symlinks, or invalid JSON).
+    if (!explicitConfig && err && err.code === "ENOENT") {
+      return { configured: false, daemon: createUnconfiguredDaemon() };
+    }
+    throw err;
+  }
 }
 
 function startStdioLoop(handleMessage, input = process.stdin, output = process.stdout) {
@@ -122,14 +210,24 @@ function startStdioLoop(handleMessage, input = process.stdin, output = process.s
 
 async function main() {
   try {
-    const { configPath, doctor } = parseArgs(process.argv.slice(2));
-    const config = loadHostConfig(configPath);
-    const daemon = createHostDaemon(config);
+    const parsed = parseArgs(process.argv.slice(2));
+    if (parsed.subcommand === "setup") {
+      const { runSetupMain } = require("./setup");
+      await runSetupMain(parsed.rest);
+      return;
+    }
+    if (parsed.subcommand === "repin") {
+      const { runRepinMain } = require("./setup");
+      runRepinMain(parsed.rest);
+      return;
+    }
 
-    if (doctor) {
+    const { configured, daemon } = loadDaemonOrDiscovery(parsed);
+
+    if (parsed.doctor) {
       const rep = await daemon.doctor();
       process.stdout.write(`${JSON.stringify(rep, null, 2)}\n`);
-      process.exit(0);
+      process.exit(configured && rep.ok ? 0 : 1);
     }
 
     const handler = createMcpHandler(daemon);
@@ -144,4 +242,10 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { startStdioLoop, expandHomePath };
+module.exports = {
+  startStdioLoop,
+  expandHomePath,
+  parseArgs,
+  createUnconfiguredDaemon,
+  loadDaemonOrDiscovery,
+};

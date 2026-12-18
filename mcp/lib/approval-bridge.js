@@ -12,6 +12,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const winacl = require("./winacl");
 
 const DEFAULT_TTL_MS = 120_000;
 const POLL_INTERVAL_MS = 350;
@@ -19,15 +20,29 @@ const MAX_PENDING_PER_VAULT = 5;
 const MAX_TICKET_BYTES = 65_536;
 
 function ensureDir0700(dir) {
+  if (process.platform === "win32") {
+    winacl.makeOwnerOnlyDir(dir);
+    return;
+  }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
-    const st = fs.lstatSync(dir);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new Error("refusing symlink or non-directory approval dir");
-    }
-    if (typeof process.getuid === "function" && st.uid === process.getuid() && (st.mode & 0o077) !== 0) {
-      fs.chmodSync(dir, 0o700);
-    }
+  let st = fs.lstatSync(dir);
+  if (!st.isDirectory() || st.isSymbolicLink()) {
+    throw new Error("refusing symlink or non-directory approval dir");
+  }
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error("approval dir owner uid mismatch");
+  }
+  if ((st.mode & 0o077) !== 0) {
+    fs.chmodSync(dir, 0o700);
+    st = fs.lstatSync(dir);
+  }
+  if (
+    !st.isDirectory() ||
+    st.isSymbolicLink() ||
+    (typeof process.getuid === "function" && st.uid !== process.getuid()) ||
+    (st.mode & 0o077) !== 0
+  ) {
+    throw new Error("approval dir failed ownership or 0700 mode check");
   }
 }
 

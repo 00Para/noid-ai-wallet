@@ -309,7 +309,7 @@
           <div class="t-cell">
             <div class="t-head">
               <span class="micro">Period Allowance</span>
-              <span class="micro" id="dash-reset-info">RESETS ~24H</span>
+              <span class="micro c-due" id="dash-reset-info">RESETS ~24H</span>
             </div>
             <div class="t-med">
               <span id="dash-rem-budget">0 / 0</span> <span class="c-noid">NOID</span>
@@ -367,11 +367,11 @@
 
         <!-- 2-COLUMN TERMINAL WORKSPACE -->
         <div class="desk-grid">
-          <!-- LEFT: EXECUTION & GUARDRAIL TAPE -->
+          <!-- LEFT: ACTIVITY & SECURITY LOG -->
           <section class="panel">
             <div class="panel-head">
-              <h2 class="panel-title">Execution &amp; Guardrail Tape</h2>
-              <span class="panel-sub mono">L1 RECEIPTS · BLOCKED ATTEMPTS</span>
+              <h2 class="panel-title" title="Parano1d L1 receipts and blocked spend attempts">Activity &amp; Security Log</h2>
+              <span class="panel-sub mono">RECEIPTS · BLOCKED ATTEMPTS</span>
             </div>
             <div class="ledger-head">
               <span>Time</span>
@@ -382,12 +382,12 @@
             <div id="activity-feed" class="ledger-body"></div>
           </section>
 
-          <!-- RIGHT: MCP CONNECTION + HOST GUARDRAILS -->
+          <!-- RIGHT: MCP CONNECTION + SPENDING RULES -->
           <div class="stack-col">
-            <section class="panel">
+            <section class="panel panel-accent-ai">
               <div class="panel-head">
-                <h2 class="panel-title">Connect AI Agent (MCP · 12 Tools)</h2>
-                <span class="chip chip-safe" id="mcp-armed-chip">MCP ARMED</span>
+                <h2 class="panel-title" title="Model Context Protocol stdio server">Connect Your AI Agent</h2>
+                <span class="chip chip-ai" id="mcp-armed-chip">MCP ARMED · 12 TOOLS</span>
               </div>
               <div class="panel-pad">
                 <div class="seg-control" id="mcp-client-tabs">
@@ -397,12 +397,12 @@
                   <button type="button" class="seg-btn" data-client="openclaw">OpenClaw</button>
                 </div>
                 <div class="grid-2 mb-2">
-                  <button type="button" class="btn-outline-mint" id="btn-install-mcp">1-Click Install</button>
+                  <button type="button" class="btn-outline-ai" id="btn-install-mcp">1-Click Install</button>
                   <button type="button" class="btn-ghost" id="btn-copy-mcp">Copy Config JSON</button>
                 </div>
                 <div class="grid-2">
-                  <button type="button" class="btn-ghost btn-sm" id="btn-copy-doctor">Copy Doctor CLI</button>
-                  <button type="button" class="btn-ghost btn-sm" id="btn-copy-headless">Copy Headless Setup</button>
+                  <button type="button" class="btn-ghost btn-sm" id="btn-copy-doctor">Copy Health Check</button>
+                  <button type="button" class="btn-ghost btn-sm" id="btn-copy-headless">Copy CLI Setup</button>
                 </div>
                 <div id="hot-wiped-banner" class="note-box hidden mt-2">
                   Autonomous MCP hot key is unarmed (Master Panic lock or restored cold backup). Your L1 funds remain safe for Cold Sweep — deploy a replacement shard (+ Vault) to re-arm autonomous MCP signing.
@@ -419,29 +419,29 @@
 
             <section class="panel">
               <div class="panel-head">
-                <h2 class="panel-title">Host Guardrails (Layer 2)</h2>
-                <span class="panel-sub mono">OUTSIDE LLM</span>
+                <h2 class="panel-title" title="Layer-2 host guardrails enforced outside the LLM">Spending Rules</h2>
+                <span class="panel-sub mono">LOCAL GUARD</span>
               </div>
               <div class="panel-pad">
                 <div class="grid-2">
                   <div class="field">
-                    <label for="p-max-single"><span>Max Single Tx (NOID)</span></label>
+                    <label for="p-max-single"><span>Max per Payment (NOID)</span></label>
                     <input type="text" id="p-max-single" class="mono" placeholder="Period cap">
                   </div>
                   <div class="field">
-                    <label for="p-threshold"><span>Approval Above (NOID)</span></label>
+                    <label for="p-threshold"><span>Ask Me Above (NOID)</span></label>
                     <input type="text" id="p-threshold" class="mono" placeholder="Off">
                   </div>
                 </div>
                 <div class="field">
-                  <label for="p-allowlist"><span>Recipient Allowlist (comma-separated o1... addresses)</span></label>
+                  <label for="p-allowlist"><span>Approved Addresses (comma-separated o1... addresses)</span></label>
                   <input type="text" id="p-allowlist" class="mono" placeholder="o1..., o1...">
                 </div>
 
                 <div class="toggle-row">
                   <div>
-                    <div class="toggle-title">Strict Recipient Allowlist</div>
-                    <div class="toggle-desc">Reject any spend outside allowlisted payees</div>
+                    <div class="toggle-title">Approved Addresses Only</div>
+                    <div class="toggle-desc">Block payments to anyone not on this list</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="p-require-al">
@@ -451,8 +451,8 @@
 
                 <div class="toggle-row">
                   <div>
-                    <div class="toggle-title">Prompt-Injection Auto-Freeze Tripwire</div>
-                    <div class="toggle-desc">Auto-freeze vault on any cap or allowlist violation</div>
+                    <div class="toggle-title">Auto-Freeze on Suspicious Spend</div>
+                    <div class="toggle-desc">Freeze immediately if a limit or allowlist rule is hit</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="p-auto-freeze" checked>
@@ -460,7 +460,7 @@
                   </label>
                 </div>
 
-                <button type="button" class="btn-ghost btn-full mt-2" id="btn-save-policy">Save Host Policy</button>
+                <button type="button" class="btn-primary btn-full mt-2" id="btn-save-policy">Save Rules</button>
 
                 <div id="bunkers-section" class="mt-3 hidden">
                   <div class="micro mb-2">Active Paranoid Bunkers (L1 Timelock)</div>
@@ -478,12 +478,12 @@
           <div class="stack-col">
             <section class="panel">
               <div class="panel-head">
-                <h2 class="panel-title">New L1 Escrow (refundable_payment)</h2>
+                <h2 class="panel-title" title="Parano1d L1 refundable_payment contract">New Payment Escrow</h2>
                 <span class="chip chip-safe">COLD REFUND</span>
               </div>
               <div class="panel-pad">
                 <div class="field">
-                  <label for="esc-payee"><span>Vendor / Counterparty Address</span></label>
+                  <label for="esc-payee"><span>Recipient Address</span></label>
                   <input type="text" id="esc-payee" class="mono" placeholder="o1... or noid1...">
                 </div>
                 <div class="field">
@@ -506,19 +506,19 @@
                     </div>
                   </div>
                 </div>
-                <div id="esc-preview" class="calc-strip">EXPIRES IN 1h (120 blocks) · COLD REFUND UNLOCKS AFTER EXPIRY</div>
+                <div id="esc-preview" class="calc-strip amber">EXPIRES IN 1h (120 blocks) · COLD REFUND UNLOCKS AFTER EXPIRY</div>
                 <div class="field">
                   <label for="esc-memo"><span>Reference / Job ID</span></label>
                   <input type="text" id="esc-memo" placeholder="GPU batch #42">
                 </div>
-                <button type="button" class="btn-primary btn-full" id="btn-create-escrow">Deploy L1 Escrow Contract</button>
+                <button type="button" class="btn-primary btn-full" id="btn-create-escrow">Create Escrow</button>
               </div>
             </section>
 
             <section class="panel">
               <div class="panel-head">
-                <h2 class="panel-title">New Consensus Subscription (recurring_payment)</h2>
-                <span class="chip chip-safe">FIXED RATE</span>
+                <h2 class="panel-title" title="Parano1d L1 recurring_payment contract">New Recurring Payment</h2>
+                <span class="chip chip-ai">FIXED RATE</span>
               </div>
               <div class="panel-pad">
                 <div class="field">
@@ -527,7 +527,7 @@
                 </div>
                 <div class="grid-2">
                   <div class="field">
-                    <label for="sub-rate"><span>Exact Rate / Cycle (NOID)</span></label>
+                    <label for="sub-rate"><span>Amount per Cycle (NOID)</span></label>
                     <input type="text" id="sub-rate" class="mono" value="5">
                   </div>
                   <div class="field">
@@ -536,7 +536,7 @@
                   </div>
                 </div>
                 <div class="field">
-                  <label><span>Cycle Cadence (Quick Pick or Exact Custom)</span></label>
+                  <label><span>Billing Frequency</span></label>
                   <div class="chip-strip" id="sub-chips">
                     <button type="button" class="quick-chip active" data-days="1" data-hours="0">1D</button>
                     <button type="button" class="quick-chip" data-days="7" data-hours="0">7D</button>
@@ -559,7 +559,7 @@
                   <label for="sub-label"><span>Subscription Label</span></label>
                   <input type="text" id="sub-label" value="Inference API">
                 </div>
-                <button type="button" class="btn-primary btn-full" id="btn-create-sub">Deploy L1 Subscription</button>
+                <button type="button" class="btn-primary btn-full" id="btn-create-sub">Create Recurring Payment</button>
               </div>
             </section>
           </div>

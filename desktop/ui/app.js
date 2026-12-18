@@ -262,6 +262,34 @@
     }
   }
 
+  function formatNoidDisplay(raw) {
+    if (raw === null || raw === undefined) return "0";
+    const s = String(raw).trim();
+    if (!/^\d+(?:\.\d+)?$/.test(s)) return s;
+    const [whole, frac] = s.split(".");
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const cleanFrac = frac ? frac.replace(/0+$/, "") : "";
+    return cleanFrac ? `${grouped}.${cleanFrac}` : grouped;
+  }
+
+  function formatMicroToNoidDisplay(microStr) {
+    const v = BigInt(microStr);
+    const whole = v / 1_000_000n;
+    const frac = (v % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+    const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return frac ? `${grouped}.${frac}` : grouped;
+  }
+
+  function humanizeMicroNoidText(text) {
+    return String(text || "").replace(/(?<![\d.,])(\d+)\s*(?:μNOID|uNOID|micronoid)\b/gi, (_m, digits) => {
+      try {
+        return `${formatMicroToNoidDisplay(digits)} NOID`;
+      } catch {
+        return _m;
+      }
+    });
+  }
+
   function renderActivity(receipts, auditEvents) {
     const feed = $("activity-feed");
     clearEl(feed);
@@ -273,14 +301,14 @@
         blocked: false,
         chipClass: r.kind === "recover" ? "chip chip-due" : "chip chip-safe",
         badge: r.kind === "recover" ? "SWEEP" : "PAID",
-        amount: `${r.amount_noid} NOID`,
+        amount: `${formatNoidDisplay(r.amount_noid)} NOID`,
         detail: `${r.to.slice(0, 12)}…${r.to.slice(-6)}${r.memo ? ` · ${r.memo}` : ""}`,
         proof: {
           txid: r.txid || null,
           block_hash: r.block_hash || null,
           opening_sha256: r.opening_sha256 || null,
           to: r.to || null,
-          fee: r.fee_noid ? `${r.fee_noid} NOID` : null,
+          fee: r.fee_noid ? `${formatNoidDisplay(r.fee_noid)} NOID` : null,
           detail: r.memo || "Finalized on Parano1d L1",
         },
       });
@@ -292,6 +320,8 @@
         a.event === "tripwire_auto_freeze" ||
         a.event === "simulated_prompt_injection"
       ) {
+        const rawDetail = String(a.detail || a.outcome || "Refused by guardrail");
+        const cleanDetail = humanizeMicroNoidText(rawDetail);
         items.push({
           ts: a.timestamp_unix || 0,
           blocked: true,
@@ -307,15 +337,16 @@
               : a.event === "simulated_prompt_injection"
               ? "SIM BLOCKED"
               : "BLOCKED",
-          amount: a.amount_noid ? `${a.amount_noid} NOID` : "—",
-          detail: a.detail || a.outcome || "Refused by guardrail",
+          amount: a.amount_noid ? `${formatNoidDisplay(a.amount_noid)} NOID` : "—",
+          detail: cleanDetail,
           proof: {
             txid: a.txid || null,
             block_hash: null,
             opening_sha256: null,
             to: a.to || null,
             fee: null,
-            detail: a.detail || a.outcome || "Refused by guardrail",
+            detail: cleanDetail,
+            raw_detail: rawDetail !== cleanDetail ? rawDetail : null,
           },
         });
       }
@@ -367,6 +398,7 @@
       addProofRow("699B OPENING SHA-256", it.proof.opening_sha256);
       addProofRow("L1 FEE", it.proof.fee);
       addProofRow("DETAIL", it.proof.detail);
+      addProofRow("RAW DETAIL", it.proof.raw_detail);
       if (it.proof.txid) {
         const copyBtn = el("button", "btn-ghost btn-sm mt-2", "Copy TXID");
         copyBtn.type = "button";
@@ -642,12 +674,14 @@
     const armedChip = $("mcp-armed-chip");
     const wipedBanner = $("hot-wiped-banner");
     if (state.hotSessionArmed) {
-      armedChip.className = "chip chip-safe";
-      armedChip.textContent = "MCP ARMED";
+      armedChip.className = "chip chip-ai";
+      armedChip.textContent = "MCP ARMED · 12 TOOLS";
+      armedChip.title = "MCP host signing armed";
       wipedBanner.classList.add("hidden");
     } else {
       armedChip.className = "chip chip-alarm";
       armedChip.textContent = "HOT KEY WIPED";
+      armedChip.title = "Hot signing key wiped — deploy replacement shard to re-arm";
       wipedBanner.classList.remove("hidden");
     }
 
@@ -1121,7 +1155,7 @@
     btn.disabled = true;
     try {
       const rep = await api.simulateAttack(currentState.activeVaultId, false);
-      showToast(`BLOCKED (${rep.block_code}): ${rep.attempted_noid} NOID drain stopped by L1 guardrail.`);
+      showToast(`BLOCKED (${rep.block_code}): ${formatNoidDisplay(rep.attempted_noid)} NOID drain stopped by L1 guardrail.`);
       await refresh();
     } catch (e) {
       showToast(e.message || "Guardrail simulation failed");

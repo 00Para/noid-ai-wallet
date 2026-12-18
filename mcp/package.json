@@ -1,25 +1,50 @@
 {
-  "name": "noid-ai-wallet-mcp",
-  "version": "1.0.1",
+  "name": "@00para/noid-ai-wallet-mcp",
+  "version": "1.0.2",
+  "mcpName": "io.github.00Para/noid-ai-wallet",
   "description": "Zero-dependency MCP server & headless CLI for NOID AI Wallet — post-quantum Parano1d L1 consensus-guarded wallet for AI agents (12 tools + no1dpay: x402).",
   "license": "MIT",
+  "author": "00 (Parano1d)",
+  "homepage": "https://no1dwallet.tech",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/00Para/noid-ai-wallet.git",
+    "directory": "mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/00Para/noid-ai-wallet/issues"
+  },
   "main": "server.js",
   "bin": {
-    "noid-ai-wallet-mcp": "./server.js"
+    "noid-ai-wallet-mcp": "./server.js",
+    "noid-ai-wallet-setup": "./setup.js"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "files": [
     "server.js",
+    "setup.js",
     "server.json",
+    "README.md",
+    "LICENSE",
     "lib/**/*.js"
   ],
+  "optionalDependencies": {
+    "@00para/noid-vault-cli-darwin-arm64": "1.0.2",
+    "@00para/noid-vault-cli-darwin-x64": "1.0.2",
+    "@00para/noid-vault-cli-linux-x64": "1.0.2",
+    "@00para/noid-vault-cli-win32-x64": "1.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "test": "node --test test/*.test.js"
   },
   "keywords": [
     "mcp",
+    "model-context-protocol",
     "ai-agent",
     "wallet",
     "parano1d",

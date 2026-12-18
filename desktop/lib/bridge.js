@@ -13,11 +13,32 @@ const http = require("http");
 const os = require("os");
 const path = require("path");
 
-function requireMcpLib(name) {
+function isPackagedRuntime() {
+  if (process.resourcesPath && !process.defaultApp) return true;
   try {
-    return require(`../mcp-lib/${name}`);
+    const electron = require("electron");
+    if (electron && electron.app && electron.app.isPackaged) return true;
   } catch {
-    return require(`../../mcp/lib/${name}`);
+    // plain Node runtime (unit tests)
+  }
+  return false;
+}
+
+function requireMcpLib(name) {
+  const target = `../mcp-lib/${name}`;
+  try {
+    return require(target);
+  } catch (err) {
+    if (
+      err &&
+      err.code === "MODULE_NOT_FOUND" &&
+      typeof err.message === "string" &&
+      err.message.includes(target) &&
+      !isPackagedRuntime()
+    ) {
+      return require(`../../mcp/lib/${name}`);
+    }
+    throw err;
   }
 }
 
@@ -46,6 +67,8 @@ const {
   redactAlertsConfig,
   createAlertClient,
 } = requireMcpLib("alerts");
+const { buildMinimalCliEnv } = requireMcpLib("cli-env");
+const { sha256File } = requireMcpLib("cli-resolver");
 const winacl = require("./winacl");
 
 const PARANO1D_BLOCK_TIME_SEC = 30;
@@ -92,11 +115,7 @@ function defaultRunCli(cliPath, args, { stdinText = null, timeoutMs = CLI_TIMEOU
       cliPath,
       args,
       {
-        env: {
-          PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
-          HOME: process.env.HOME || "",
-          TMPDIR: process.env.TMPDIR || "/tmp",
-        },
+        env: buildMinimalCliEnv(),
         timeout: timeoutMs,
         maxBuffer: MAX_STDOUT,
         windowsHide: true,
@@ -279,8 +298,12 @@ function createDesktopBridge({
       ? Array.from(new Set([active, ...settings.autoShardPoolIds.filter((id) => ids.includes(id))]))
       : [active];
 
+    const resolvedCliPath = path.resolve(cliPath);
+    const cliSha256 = fs.existsSync(resolvedCliPath) ? sha256File(resolvedCliPath) : null;
+
     const hostCfg = {
-      cliPath: path.resolve(cliPath),
+      cliPath: resolvedCliPath,
+      ...(cliSha256 ? { cliSha256 } : {}),
       vaultId: active,
       vaultPath: vaultFile(active),
       shardPaths: poolIds.map((id) => vaultFile(id)),
