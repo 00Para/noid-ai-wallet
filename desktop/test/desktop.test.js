@@ -8,6 +8,7 @@ const path = require("path");
 
 const { createDesktopBridge } = require("../lib/bridge");
 const { createApprovalTicket } = require("../../mcp/lib/approval-bridge");
+const winacl = require("../../mcp/lib/winacl");
 const { runBootstrap } = require("../../mcp/setup");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -465,7 +466,12 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       ]);
 
       // M-6 assertion: supplying --backup-passphrase-file MUST default auto-backup refresh to false
-      const offlinePassFile = path.join(tmpDir, "offline-backup.pass");
+      const offlineSecretDir = path.join(tmpDir, "offline-secret");
+      fs.mkdirSync(offlineSecretDir, { recursive: true, mode: 0o700 });
+      if (process.platform === "win32") {
+        winacl.makeOwnerOnlyDir(offlineSecretDir);
+      }
+      const offlinePassFile = path.join(offlineSecretDir, "offline-backup.pass");
       fs.writeFileSync(offlinePassFile, "offline-only-backup-secret-12345\n", { mode: 0o600 });
       const offlineDir = path.join(tmpDir, "offline-agent");
       const offlineBoot = await runBootstrap({

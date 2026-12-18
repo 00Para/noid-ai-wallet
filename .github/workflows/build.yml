@@ -24,13 +24,13 @@ jobs:
             bin_name: noid-vault-cli
             bin_path: target/release/noid-vault-cli
           - pkg_target: darwin-arm64
-            os: macos-14
+            os: macos-latest
             rust_target: aarch64-apple-darwin
             native: true
             bin_name: noid-vault-cli
             bin_path: target/release/noid-vault-cli
           - pkg_target: darwin-x64
-            os: macos-14
+            os: macos-latest
             rust_target: x86_64-apple-darwin
             native: false
             bin_name: noid-vault-cli

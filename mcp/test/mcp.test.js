@@ -283,7 +283,7 @@ describe("MCP protocol & Host Policy Daemon", () => {
     });
     for (const k of ["claudeDesktop", "cursor", "antigravity", "openclaw"]) {
       const parsed = JSON.parse(snips[k].json);
-      assert.ok(parsed.mcpServers["noid-ai-wallet"].command.endsWith("node"));
+      assert.match(parsed.mcpServers["noid-ai-wallet"].command, /node(\.exe)?$/i);
       assert.ok(!snips[k].json.includes("passphrase"));
       assert.ok(!snips[k].json.includes("secret"));
     }

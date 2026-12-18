@@ -1501,17 +1501,22 @@ function createDesktopBridge({
     const targetPath = targetPathOverride ? path.resolve(targetPathOverride) : resolveMcpClientConfigPath(clientKey);
     const parentDir = path.dirname(targetPath);
     fs.mkdirSync(parentDir, { recursive: true });
-    if (process.platform !== "win32") {
-      const dst = fs.lstatSync(parentDir);
-      if (dst.isSymbolicLink() || !dst.isDirectory()) {
-        throw new Error("Refusing symlink parent directory for MCP config");
-      }
+    const dst = fs.lstatSync(parentDir);
+    if (dst.isSymbolicLink() || !dst.isDirectory()) {
+      throw new Error("Refusing symlink parent directory for MCP config");
     }
 
     let existingObj = {};
     let backupPath = null;
     let rawText = null;
     try {
+      const targetLst = fs.lstatSync(targetPath);
+      if (targetLst.isSymbolicLink()) {
+        throw new Error("Refusing symlink MCP config file");
+      }
+      if (!targetLst.isFile()) {
+        throw new Error("Refusing non-regular MCP config file");
+      }
       const fd = fs.openSync(targetPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
       try {
         const st = fs.fstatSync(fd);
