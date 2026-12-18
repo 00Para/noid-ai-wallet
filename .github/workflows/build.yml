@@ -20,25 +20,16 @@ jobs:
           - pkg_target: linux-x64
             os: ubuntu-latest
             rust_target: x86_64-unknown-linux-gnu
-            native: true
             bin_name: noid-vault-cli
             bin_path: target/release/noid-vault-cli
           - pkg_target: darwin-arm64
             os: macos-latest
             rust_target: aarch64-apple-darwin
-            native: true
             bin_name: noid-vault-cli
             bin_path: target/release/noid-vault-cli
-          - pkg_target: darwin-x64
-            os: macos-latest
-            rust_target: x86_64-apple-darwin
-            native: false
-            bin_name: noid-vault-cli
-            bin_path: target/x86_64-apple-darwin/release/noid-vault-cli
           - pkg_target: win32-x64
             os: windows-latest
             rust_target: x86_64-pc-windows-msvc
-            native: true
             bin_name: noid-vault-cli.exe
             bin_path: target/release/noid-vault-cli.exe
     runs-on: ${{ matrix.os }}
@@ -53,31 +44,16 @@ jobs:
         with:
           node-version: 24
 
-      - name: Run Rust workspace tests (native runners)
-        if: matrix.native
+      - name: Run Rust workspace tests
         run: cargo test --locked
 
-      - name: Build path-remapped noid-vault-cli (native)
-        if: matrix.native
+      - name: Build path-remapped noid-vault-cli
         run: node scripts/build-cli.js --locked
 
-      - name: Cross-compile path-remapped noid-vault-cli (darwin-x64)
-        if: ${{ !matrix.native }}
-        run: node scripts/build-cli.js --locked --target ${{ matrix.rust_target }}
-
-      - name: Verify cross-compiled binary architecture (darwin-x64)
-        if: ${{ !matrix.native }}
-        shell: bash
-        run: |
-          file "${{ matrix.bin_path }}"
-          file "${{ matrix.bin_path }}" | grep -q "x86_64"
-
-      - name: Run MCP server & host policy tests (native runners)
-        if: matrix.native
+      - name: Run MCP server & host policy tests
         run: node --test mcp/test/*.test.js
 
-      - name: Run Desktop security & real-binary bridge tests (native runners)
-        if: matrix.native
+      - name: Run Desktop security & real-binary bridge tests
         run: node --test desktop/test/*.test.js
 
       - name: Run Public RPC proxy allowlist tests (Linux)
@@ -87,8 +63,7 @@ jobs:
       - name: Pack platform npm binary package (@00para/noid-vault-cli-${{ matrix.pkg_target }})
         run: node scripts/pack-cli-pkg.js --target ${{ matrix.pkg_target }} --binary "${{ matrix.bin_path }}" --out-dir dist-npm --pack
 
-      - name: Smoke-test isolated npm tarball install of @00para/noid-ai-wallet-mcp + platform binary (native runners)
-        if: matrix.native
+      - name: Smoke-test isolated npm tarball install of @00para/noid-ai-wallet-mcp + platform binary
         run: node scripts/smoke-npm-pack.js --target ${{ matrix.pkg_target }} --cli-dir dist-npm
 
       - name: Upload platform binary & npm tarball artifact
@@ -98,6 +73,26 @@ jobs:
           path: |
             ${{ matrix.bin_path }}
             dist-npm/00para-noid-vault-cli-${{ matrix.pkg_target }}-*.tgz
+
+      - name: Cross-compile, verify, and pack darwin-x64 on the same macOS runner
+        if: matrix.pkg_target == 'darwin-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-apple-darwin
+          node scripts/build-cli.js --locked --target x86_64-apple-darwin
+          file target/x86_64-apple-darwin/release/noid-vault-cli
+          file target/x86_64-apple-darwin/release/noid-vault-cli | grep -q "x86_64"
+          node scripts/pack-cli-pkg.js --target darwin-x64 --binary target/x86_64-apple-darwin/release/noid-vault-cli --out-dir dist-npm --pack
+
+      - name: Upload darwin-x64 binary & npm tarball artifact
+        if: matrix.pkg_target == 'darwin-arm64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: noid-vault-cli-darwin-x64
+          path: |
+            target/x86_64-apple-darwin/release/noid-vault-cli
+            dist-npm/00para-noid-vault-cli-darwin-x64-*.tgz
 
   pack-mcp:
     name: Pack @00para/noid-ai-wallet-mcp Tarball
