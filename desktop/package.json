@@ -12,7 +12,9 @@
     "test": "node --test test/*.test.js",
     "build:cli": "node ../scripts/build-cli.js --offline",
     "dist:dir": "npm run build:cli && electron-builder --mac --dir",
-    "dist:mac": "npm run build:cli && electron-builder --mac dmg zip"
+    "dist:mac": "npm run build:cli && electron-builder --mac dmg zip",
+    "dist:win": "npm run build:cli && electron-builder --win nsis",
+    "pack:win": "electron-builder --win nsis"
   },
   "build": {
     "appId": "org.parano1d.noid-ai-wallet",
@@ -38,10 +40,6 @@
     ],
     "extraResources": [
       {
-        "from": "../target/release/noid-vault-cli",
-        "to": "bin/noid-vault-cli"
-      },
-      {
         "from": "../mcp",
         "to": "mcp",
         "filter": [
@@ -59,6 +57,12 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
+      "extraResources": [
+        {
+          "from": "../target/release/noid-vault-cli",
+          "to": "bin/noid-vault-cli"
+        }
+      ],
       "target": [
         {
           "target": "dmg",
@@ -76,6 +80,31 @@
     },
     "dmg": {
       "title": "NOID AI Wallet v1.0.2"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "signExecutable": false,
+      "extraResources": [
+        {
+          "from": "../target/release/noid-vault-cli.exe",
+          "to": "bin/noid-vault-cli.exe"
+        }
+      ],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "NOID.AI.Wallet-Setup-${version}-x64.${ext}"
     }
   },
   "devDependencies": {

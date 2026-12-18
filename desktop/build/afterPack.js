@@ -1,12 +1,14 @@
 "use strict";
 /**
  * electron-builder afterPack hook (M-4):
- * 1. Flips Electron V1 security fuses before signing / DMG creation.
- * 2. On macOS when `identity: null` (public open-source build without personal certs),
+ * 1. Verifies the bundled Rust `noid-vault-cli` binary exists on macOS & Windows.
+ * 2. Flips strict Electron V1 security fuses on BOTH macOS (`.app`) and Windows (`.exe`)
+ *    before signing / DMG / NSIS packaging.
+ * 3. On macOS when `identity: null` (public open-source build without personal certs),
  *    signs bottom-up with ad-hoc `--options runtime` (Hardened Runtime):
  *    - `Contents/Resources/bin/noid-vault-cli` signed explicitly WITHOUT JIT entitlements.
  *    - Frameworks, nested dylibs/helpers, helper `.app` bundles, and the outer `.app`
- *      signed bottom-up (no `--deep`) with strict `entitlements.mac.plist`.
+ *      signed bottom-up (no `--deep`) with strict `entitlements.mac.adhoc.plist`.
  */
 
 const { execFileSync } = require("child_process");
@@ -49,12 +51,29 @@ function collectInnerSignTargets(dir, out) {
 }
 
 module.exports = async function afterPack(context) {
-  if (context.electronPlatformName !== "darwin") {
+  const platform = context.electronPlatformName;
+  if (platform !== "darwin" && platform !== "win32") {
     return;
   }
 
-  const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
-  await flipFuses(appPath, {
+  const productFilename = context.packager.appInfo.productFilename;
+  const electronTarget =
+    platform === "darwin"
+      ? path.join(context.appOutDir, `${productFilename}.app`)
+      : path.join(context.appOutDir, `${productFilename}.exe`);
+  const cliPath =
+    platform === "darwin"
+      ? path.join(electronTarget, "Contents", "Resources", "bin", "noid-vault-cli")
+      : path.join(context.appOutDir, "resources", "bin", "noid-vault-cli.exe");
+
+  if (!fs.existsSync(electronTarget)) {
+    throw new Error(`afterPack: expected Electron target at ${electronTarget}`);
+  }
+  if (!fs.existsSync(cliPath)) {
+    throw new Error(`afterPack: missing bundled Rust CLI binary at ${cliPath}`);
+  }
+
+  await flipFuses(electronTarget, {
     version: FuseVersion.V1,
     resetAdHocDarwinSignature: false,
     [FuseV1Options.RunAsNode]: false,
@@ -66,12 +85,15 @@ module.exports = async function afterPack(context) {
     [FuseV1Options.GrantFileProtocolExtraPrivileges]: false,
   });
 
+  if (platform !== "darwin") {
+    return;
+  }
+
   const macOpts = context.packager.platformSpecificBuildOptions || {};
   const hasExternalCert = Boolean(process.env.CSC_LINK || process.env.CSC_NAME);
   if (macOpts.identity === null && !hasExternalCert) {
     const entitlementsPath = path.resolve(__dirname, "entitlements.mac.adhoc.plist");
-    const frameworksDir = path.join(appPath, "Contents", "Frameworks");
-    const cliPath = path.join(appPath, "Contents", "Resources", "bin", "noid-vault-cli");
+    const frameworksDir = path.join(electronTarget, "Contents", "Frameworks");
 
     const targets = { binaries: [], frameworks: [], helperApps: [] };
     collectInnerSignTargets(frameworksDir, targets);
@@ -81,18 +103,16 @@ module.exports = async function afterPack(context) {
       codesignAdHoc(bin, null);
     }
     // 2. Bundled Rust CLI binary explicitly signed with hardened runtime & ZERO JIT entitlements
-    if (fs.existsSync(cliPath)) {
-      codesignAdHoc(cliPath, null);
-    }
+    codesignAdHoc(cliPath, null);
     // 3. Frameworks
     for (const fw of targets.frameworks) {
       codesignAdHoc(fw, null);
     }
-    // 4. Electron Helper .app bundles (with strict entitlements.mac.plist)
+    // 4. Electron Helper .app bundles (with strict entitlements.mac.adhoc.plist)
     for (const helper of targets.helperApps) {
       codesignAdHoc(helper, entitlementsPath);
     }
     // 5. Outer .app bundle (no --deep so inner signatures remain intact)
-    codesignAdHoc(appPath, entitlementsPath);
+    codesignAdHoc(electronTarget, entitlementsPath);
   }
 };

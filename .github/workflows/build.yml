@@ -94,6 +94,59 @@ jobs:
             target/x86_64-apple-darwin/release/noid-vault-cli
             dist-npm/00para-noid-vault-cli-darwin-x64-*.tgz
 
+  build-desktop-win:
+    name: Build Windows Desktop Installer (NSIS x64)
+    needs: [build-cli-packages]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Download CI-built Windows noid-vault-cli.exe
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: noid-vault-cli-win32-x64
+          path: downloaded-cli
+      - name: Stage noid-vault-cli.exe into target/release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = Get-ChildItem -Path downloaded-cli -Recurse -Filter 'noid-vault-cli.exe' | Select-Object -First 1
+          if (-not $cli) {
+            throw 'noid-vault-cli.exe not found in downloaded-cli artifact'
+          }
+          New-Item -ItemType Directory -Force -Path 'target\release' | Out-Null
+          Copy-Item -Path $cli.FullName -Destination 'target\release\noid-vault-cli.exe' -Force
+          Get-Item 'target\release\noid-vault-cli.exe'
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Build Windows NSIS installer (with Electron V1 fuses)
+        run: npm --prefix desktop run pack:win
+      - name: Verify NSIS installer and compute SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem -Path 'desktop\dist' -Filter 'NOID.AI.Wallet-Setup-*-x64.exe' | Select-Object -First 1
+          if (-not $exe) {
+            throw 'Expected NSIS installer NOID.AI.Wallet-Setup-*-x64.exe not found in desktop\dist'
+          }
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "$hash  $($exe.Name)"
+          Set-Content -Path 'desktop\dist\SHA256SUMS-win.txt' -Value $line -NoNewline
+          Add-Content -Path 'desktop\dist\SHA256SUMS-win.txt' -Value ''
+          Write-Host $line
+      - name: Upload Windows NSIS installer artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: noid-ai-wallet-desktop-win32-x64
+          path: |
+            desktop/dist/NOID.AI.Wallet-Setup-*-x64.exe
+            desktop/dist/SHA256SUMS-win.txt
+
   pack-mcp:
     name: Pack @00para/noid-ai-wallet-mcp Tarball
     needs: [build-cli-packages]
@@ -120,7 +173,7 @@ jobs:
 
   provenance:
     name: SLSA Build Provenance
-    needs: [build-cli-packages, pack-mcp]
+    needs: [build-cli-packages, build-desktop-win, pack-mcp]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       id-token: write
@@ -138,6 +191,7 @@ jobs:
           subject-path: |
             release-artifacts/**/noid-vault-cli
             release-artifacts/**/noid-vault-cli.exe
+            release-artifacts/**/NOID.AI.Wallet-Setup-*-x64.exe
             release-artifacts/**/*.tgz
 
   publish-npm:

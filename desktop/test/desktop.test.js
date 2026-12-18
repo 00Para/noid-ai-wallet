@@ -93,8 +93,9 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     const winaclShimSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "winacl.js"), "utf8");
     assert.ok(bridgeSrc.includes("MODULE_NOT_FOUND") && bridgeSrc.includes("isPackagedRuntime"));
     assert.ok(winaclShimSrc.includes("MODULE_NOT_FOUND") && winaclShimSrc.includes("isPackagedRuntime"));
-    // 4) Packaged macOS app flips strict Electron V1 security fuses and attaches strict entitlements + hardened runtime.
+    // 4) Packaged macOS & Windows apps flip strict Electron V1 security fuses; macOS attaches strict entitlements + hardened runtime.
     const afterPackSrc = fs.readFileSync(path.join(__dirname, "..", "build", "afterPack.js"), "utf8");
+    assert.ok(afterPackSrc.includes('"darwin"') && afterPackSrc.includes('"win32"'));
     assert.ok(afterPackSrc.includes("RunAsNode]: false"));
     assert.ok(afterPackSrc.includes("EnableNodeOptionsEnvironmentVariable]: false"));
     assert.ok(afterPackSrc.includes("EnableNodeCliInspectArguments]: false"));
@@ -102,11 +103,32 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     assert.ok(afterPackSrc.includes("OnlyLoadAppFromAsar]: true"));
     assert.ok(afterPackSrc.includes("GrantFileProtocolExtraPrivileges]: false"));
     assert.ok(afterPackSrc.includes('"--options", "runtime"'));
-    assert.ok(afterPackSrc.includes("noid-vault-cli"));
+    assert.ok(afterPackSrc.includes("noid-vault-cli") && afterPackSrc.includes("noid-vault-cli.exe"));
     assert.ok(afterPackSrc.includes("entitlements.mac.adhoc.plist"));
     const adhocEnt = fs.readFileSync(path.join(__dirname, "..", "build", "entitlements.mac.adhoc.plist"), "utf8");
     assert.ok(!adhocEnt.includes("allow-dyld-environment-variables"));
     assert.ok(!adhocEnt.includes("get-task-allow"));
+    // 4b) Windows x64 NSIS packaging config + multi-size icon.ico
+    const desktopPkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+    assert.equal(desktopPkg.scripts["pack:win"], "electron-builder --win nsis");
+    assert.equal(desktopPkg.scripts["dist:win"], "npm run build:cli && electron-builder --win nsis");
+    assert.equal(desktopPkg.build.win.icon, "build/icon.ico");
+    assert.equal(desktopPkg.build.win.signExecutable, false);
+    assert.deepEqual(desktopPkg.build.win.target, [{ target: "nsis", arch: ["x64"] }]);
+    assert.ok(
+      desktopPkg.build.win.extraResources.some(
+        (r) => r.from === "../target/release/noid-vault-cli.exe" && r.to === "bin/noid-vault-cli.exe"
+      )
+    );
+    assert.equal(desktopPkg.build.nsis.oneClick, false);
+    assert.equal(desktopPkg.build.nsis.allowToChangeInstallationDirectory, true);
+    assert.equal(desktopPkg.build.nsis.createDesktopShortcut, true);
+    assert.equal(desktopPkg.build.nsis.createStartMenuShortcut, true);
+    assert.equal(desktopPkg.build.nsis.artifactName, "NOID.AI.Wallet-Setup-${version}-x64.${ext}");
+    const icoBuf = fs.readFileSync(path.join(__dirname, "..", "build", "icon.ico"));
+    assert.equal(icoBuf.readUInt16LE(0), 0, "icon.ico reserved header must be 0");
+    assert.equal(icoBuf.readUInt16LE(2), 1, "icon.ico type header must be 1 (ICO)");
+    assert.ok(icoBuf.readUInt16LE(4) >= 6, "icon.ico must embed at least 6 icon sizes");
     // 5) H-2 regression: server.json manifests must match mcp/package.json (name, mcpName, version)
     //    NOTE: Do NOT push public references to unscoped npm names until those packages are claimed/published on npm.
     const mcpPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "mcp", "package.json"), "utf8"));
