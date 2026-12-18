@@ -61,8 +61,12 @@ const MAX_READ_BYTES = 32 * 1024; // 32 KiB
 const MAX_SUBMIT_BYTES = 1024 * 1024; // 1 MiB (303,495B decoded intent = ~607 KiB hex + JSON)
 const MAX_TRACKED_IPS = 20_000;
 const MAX_JSON_DEPTH = 32;
+const MAX_BATCH_SIZE = 256;
+const MAX_UPSTREAM_RESP_BYTES = 4 * 1024 * 1024; // 4 MiB response cap
 const DEFAULT_MAX_TOTAL_INFLIGHT_BYTES = 32 * 1024 * 1024; // 32 MiB global buffer budget (< 256M MemoryMax)
 const DEFAULT_MAX_CONCURRENT_PER_IP = 8;
+const DEFAULT_MAX_GLOBAL_UPSTREAM_CONCURRENCY = 64;
+const DEFAULT_MAX_UPSTREAM_WAIT_QUEUE = 256;
 
 function isLoopbackHost(host) {
   const h = String(host || "").toLowerCase();
@@ -179,11 +183,13 @@ function createRateLimiter({ maxPerWindow, windowMs }) {
       entry = { count: 0, resetAt: now + windowMs };
       buckets.set(ip, entry);
     }
-    entry.count += Math.max(1, Number(cost) || 1);
-    if (entry.count > maxPerWindow) {
+    const delta = Math.max(1, Number(cost) || 1);
+    // D-1: Atomic check-before-consume — rejected requests never drain tokens from the bucket.
+    if (entry.count + delta > maxPerWindow) {
       const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
       return { allowed: false, retryAfterSec };
     }
+    entry.count += delta;
     return { allowed: true, retryAfterSec: 0 };
   };
 }
@@ -208,10 +214,90 @@ function extractClientIp(req, trustLoopbackProxy = true) {
   return remote;
 }
 
-function forwardUpstream(upstreamUrl, bodyBuf, timeoutMs) {
+function createSemaphore(maxConcurrent, maxQueue = DEFAULT_MAX_UPSTREAM_WAIT_QUEUE) {
+  let active = 0;
+  const waiters = [];
+
+  function acquire(signal) {
+    if (signal && signal.aborted) {
+      return Promise.reject(Object.assign(new Error("Upstream aborted"), { code: "ABORTED" }));
+    }
+    if (active < maxConcurrent) {
+      active++;
+      return Promise.resolve();
+    }
+    if (waiters.length >= maxQueue) {
+      return Promise.reject(
+        Object.assign(new Error("Upstream concurrency queue full"), { code: "UPSTREAM_BUSY" })
+      );
+    }
+    return new Promise((resolve, reject) => {
+      const entry = { resolve, reject, signal, onAbort: null };
+      if (signal) {
+        entry.onAbort = () => {
+          const idx = waiters.indexOf(entry);
+          if (idx !== -1) waiters.splice(idx, 1);
+          reject(Object.assign(new Error("Upstream aborted"), { code: "ABORTED" }));
+        };
+        signal.addEventListener("abort", entry.onAbort, { once: true });
+      }
+      waiters.push(entry);
+    });
+  }
+
+  function release() {
+    if (waiters.length > 0) {
+      const next = waiters.shift();
+      if (next.onAbort && next.signal) {
+        next.signal.removeEventListener("abort", next.onAbort);
+      }
+      next.resolve();
+      return;
+    }
+    active = Math.max(0, active - 1);
+  }
+
+  return {
+    acquire,
+    release,
+    getActive: () => active,
+    getQueued: () => waiters.length,
+  };
+}
+
+function forwardUpstream(upstreamUrl, bodyBuf, timeoutMs, { signal = null, reserveBytes = null } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(Object.assign(new Error("Upstream aborted"), { code: "ABORTED" }));
+      return;
+    }
+    let settled = false;
+    let req = null;
+    let onAbort = null;
+
+    function cleanup() {
+      if (signal && onAbort) {
+        signal.removeEventListener("abort", onAbort);
+        onAbort = null;
+      }
+    }
+
+    function doneResolve(val) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    }
+
+    function doneReject(err) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    }
+
     const u = new URL(upstreamUrl);
-    const req = http.request(
+    req = http.request(
       {
         protocol: u.protocol,
         hostname: u.hostname,
@@ -229,29 +315,41 @@ function forwardUpstream(upstreamUrl, bodyBuf, timeoutMs) {
       (upRes) => {
         const chunks = [];
         let total = 0;
-        const maxRespBytes = 4 * 1024 * 1024; // 4 MiB response cap
         upRes.on("data", (chunk) => {
           total += chunk.length;
-          if (total > maxRespBytes) {
+          if (total > MAX_UPSTREAM_RESP_BYTES) {
             upRes.destroy(new Error("Upstream response too large"));
+            return;
+          }
+          if (reserveBytes && !reserveBytes(chunk.length)) {
+            upRes.destroy(
+              Object.assign(new Error("Proxy memory budget exhausted"), { code: "INFLIGHT_LIMIT" })
+            );
             return;
           }
           chunks.push(chunk);
         });
         upRes.on("end", () => {
-          resolve({
+          doneResolve({
             statusCode: upRes.statusCode || 502,
             body: Buffer.concat(chunks),
           });
         });
-        upRes.on("error", reject);
+        upRes.on("error", doneReject);
       }
     );
+
+    if (signal) {
+      onAbort = () => {
+        req.destroy(Object.assign(new Error("Upstream aborted"), { code: "ABORTED" }));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
 
     req.on("timeout", () => {
       req.destroy(new Error("Upstream RPC timeout"));
     });
-    req.on("error", reject);
+    req.on("error", doneReject);
     req.write(bodyBuf);
     req.end();
   });
@@ -268,6 +366,11 @@ function createRpcProxyServer(options = {}) {
     maxPerWindow: Number(options.readRpm || process.env.READ_RPM || 180),
     windowMs: Number(options.windowMs || 60_000),
   });
+  // D-1: Dedicated header-batch token bucket so <=250-height producer scans succeed without starving READ_RPM.
+  const headerBatchRateLimit = createRateLimiter({
+    maxPerWindow: Number(options.headerBatchRpm || process.env.HEADER_BATCH_RPM || 600),
+    windowMs: Number(options.windowMs || 60_000),
+  });
   const submitRateLimit = createRateLimiter({
     maxPerWindow: Number(options.submitRpm || process.env.SUBMIT_RPM || 15),
     windowMs: Number(options.windowMs || 60_000),
@@ -281,9 +384,20 @@ function createRpcProxyServer(options = {}) {
   const maxConcurrentPerIp = Number(
     options.maxConcurrentPerIp || process.env.MAX_CONCURRENT_PER_IP || DEFAULT_MAX_CONCURRENT_PER_IP
   );
+  const maxGlobalUpstreamConcurrency = Number(
+    options.maxGlobalUpstreamConcurrency ||
+      process.env.MAX_GLOBAL_UPSTREAM_CONCURRENCY ||
+      DEFAULT_MAX_GLOBAL_UPSTREAM_CONCURRENCY
+  );
+  const maxUpstreamWaitQueue = Number(
+    options.maxUpstreamWaitQueue ||
+      process.env.MAX_UPSTREAM_WAIT_QUEUE ||
+      DEFAULT_MAX_UPSTREAM_WAIT_QUEUE
+  );
 
   let activeInflightBytes = 0;
   const activePerIp = new Map();
+  const upstreamSemaphore = createSemaphore(maxGlobalUpstreamConcurrency, maxUpstreamWaitQueue);
 
   const server = http.createServer((req, res) => {
     const reqPath = (req.url || "/").split("?")[0];
@@ -364,26 +478,58 @@ function createRpcProxyServer(options = {}) {
 
     const chunks = [];
     let received = 0;
+    let heldUpBytes = 0;
     let aborted = false;
     let released = false;
+    let handlerActive = false;
+    let clientGone = false;
+    const upstreamAbort = new AbortController();
+
+    function tryReserveUpBytes(n) {
+      if (n <= 0) return true;
+      if (activeInflightBytes + n > maxTotalInflightBytes) return false;
+      activeInflightBytes += n;
+      heldUpBytes += n;
+      return true;
+    }
 
     function releaseResources() {
       if (released) return;
       released = true;
-      activeInflightBytes = Math.max(0, activeInflightBytes - received);
+      activeInflightBytes = Math.max(0, activeInflightBytes - received - heldUpBytes);
+      heldUpBytes = 0;
       const cur = activePerIp.get(clientIp) || 0;
       if (cur <= 1) activePerIp.delete(clientIp);
       else activePerIp.set(clientIp, cur - 1);
     }
 
-    res.on("close", releaseResources);
+    res.on("close", () => {
+      if (!res.writableFinished) {
+        clientGone = true;
+        upstreamAbort.abort();
+      }
+      // H-1: Hold per-IP concurrency slot and inflight byte budget until handleBodyEnd/workers finish.
+      if (!handlerActive) {
+        releaseResources();
+      }
+    });
+    req.on("close", () => {
+      if (!req.complete) {
+        clientGone = true;
+        upstreamAbort.abort();
+      }
+    });
     req.on("error", () => {
       aborted = true;
-      releaseResources();
+      clientGone = true;
+      upstreamAbort.abort();
+      if (!handlerActive) {
+        releaseResources();
+      }
     });
 
     req.on("data", (chunk) => {
-      if (aborted) return;
+      if (aborted || clientGone) return;
       if (received + chunk.length > MAX_SUBMIT_BYTES) {
         aborted = true;
         releaseResources();
@@ -435,7 +581,168 @@ function createRpcProxyServer(options = {}) {
           });
         }
 
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        if (Array.isArray(parsed)) {
+          // Bounded read-only batch unrolling strictly for paranoid_getBlockHeader (<=256 heights).
+          const isHeaderBatch =
+            parsed.length >= 1 &&
+            parsed.length <= MAX_BATCH_SIZE &&
+            rawBuf.length <= MAX_READ_BYTES &&
+            parsed.every(
+              (x) =>
+                x &&
+                typeof x === "object" &&
+                !Array.isArray(x) &&
+                x.method === "paranoid_getBlockHeader" &&
+                Array.isArray(x.params) &&
+                x.params.length === 1 &&
+                Number.isSafeInteger(x.params[0]) &&
+                x.params[0] >= 0
+            );
+          if (!isHeaderBatch) {
+            return sendJson(res, 400, {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32600, message: "JSON-RPC batches and non-object requests are disabled" },
+            });
+          }
+          // H-1 + D-1: Charge 1 token per batch item against the dedicated headerBatchRateLimit bucket
+          // strictly before upstream work (atomic check-before-consume; does not drain READ_RPM).
+          const brl = headerBatchRateLimit(clientIp, parsed.length);
+          if (!brl.allowed) {
+            return sendJson(
+              res,
+              429,
+              { jsonrpc: "2.0", id: null, error: { code: -32029, message: "Rate limit exceeded; retry shortly" } },
+              { "Retry-After": String(brl.retryAfterSec) }
+            );
+          }
+          // H-1: De-duplicate repeated heights before issuing upstream calls.
+          const uniqueHeights = [];
+          const seenHeights = new Set();
+          for (const item of parsed) {
+            const h = item.params[0];
+            if (!seenHeights.has(h)) {
+              seenHeights.add(h);
+              uniqueHeights.push(h);
+            }
+          }
+          const resultsByHeight = new Map();
+          let idx = 0;
+          let firstError = null;
+          const workerCount = Math.min(16, uniqueHeights.length);
+          const workers = Array.from({ length: workerCount }, async () => {
+            while (
+              idx < uniqueHeights.length &&
+              !firstError &&
+              !upstreamAbort.signal.aborted &&
+              !clientGone &&
+              !res.destroyed
+            ) {
+              const h = uniqueHeights[idx++];
+              const cleanItem = Buffer.from(
+                JSON.stringify({ jsonrpc: "2.0", id: 1, method: "paranoid_getBlockHeader", params: [h] }),
+                "utf8"
+              );
+              let acquired = false;
+              try {
+                await upstreamSemaphore.acquire(upstreamAbort.signal);
+                acquired = true;
+                if (firstError || upstreamAbort.signal.aborted || clientGone || res.destroyed) {
+                  return;
+                }
+                const up = await forwardUpstream(upstreamUrl, cleanItem, readTimeoutMs, {
+                  signal: upstreamAbort.signal,
+                  reserveBytes: tryReserveUpBytes,
+                });
+                if (up.statusCode !== 200 || up.body.length === 0) {
+                  throw new Error("Upstream Parano1d node returned non-200 header response");
+                }
+                const parsedUp = JSON.parse(up.body.toString("utf8"));
+                if (!parsedUp || typeof parsedUp !== "object" || Array.isArray(parsedUp)) {
+                  throw new Error("Upstream Parano1d node returned invalid JSON-RPC object");
+                }
+                resultsByHeight.set(h, parsedUp);
+              } catch (err) {
+                if (!firstError) {
+                  firstError = err;
+                  upstreamAbort.abort();
+                }
+                return;
+              } finally {
+                if (acquired) upstreamSemaphore.release();
+              }
+            }
+          });
+          await Promise.all(workers);
+
+          if (clientGone || res.destroyed) return;
+          if (firstError) {
+            if (firstError.code === "INFLIGHT_LIMIT" || firstError.code === "UPSTREAM_BUSY") {
+              return sendJson(
+                res,
+                503,
+                { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Proxy busy; retry shortly" } },
+                { "Retry-After": "1" }
+              );
+            }
+            return sendJson(res, 502, {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32000, message: "Upstream Parano1d node temporarily unavailable" },
+            });
+          }
+
+          const outParts = new Array(parsed.length);
+          let totalBytes = 2;
+          for (let i = 0; i < parsed.length; i++) {
+            const item = parsed[i];
+            const itemId =
+              item.id === null || typeof item.id === "string" || typeof item.id === "number" ? item.id : 1;
+            const baseObj = resultsByHeight.get(item.params[0]);
+            if (!baseObj) {
+              return sendJson(res, 502, {
+                jsonrpc: "2.0",
+                id: null,
+                error: { code: -32000, message: "Upstream Parano1d node temporarily unavailable" },
+              });
+            }
+            const piece = Buffer.from(JSON.stringify({ ...baseObj, id: itemId }), "utf8");
+            totalBytes += piece.length + (i > 0 ? 1 : 0);
+            if (totalBytes > MAX_UPSTREAM_RESP_BYTES) {
+              return sendJson(res, 502, {
+                jsonrpc: "2.0",
+                id: null,
+                error: { code: -32000, message: "Upstream Parano1d node temporarily unavailable" },
+              });
+            }
+            outParts[i] = piece;
+          }
+          if (!tryReserveUpBytes(totalBytes)) {
+            return sendJson(
+              res,
+              503,
+              { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Proxy busy; retry shortly" } },
+              { "Retry-After": "1" }
+            );
+          }
+          const joined = Buffer.concat([
+            Buffer.from("["),
+            ...outParts.flatMap((p, i) => (i > 0 ? [Buffer.from(","), p] : [p])),
+            Buffer.from("]"),
+          ]);
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(joined.length),
+              "X-Content-Type-Options": "nosniff",
+              "Cache-Control": "no-store",
+            });
+            res.end(joined);
+          }
+          return;
+        }
+
+        if (!parsed || typeof parsed !== "object") {
           return sendJson(res, 400, {
             jsonrpc: "2.0",
             id: null,
@@ -526,11 +833,15 @@ function createRpcProxyServer(options = {}) {
           "utf8"
         );
 
+        let acquired = false;
         try {
+          await upstreamSemaphore.acquire(upstreamAbort.signal);
+          acquired = true;
           const up = await forwardUpstream(
             upstreamUrl,
             cleanReq,
-            isSubmit ? submitTimeoutMs : readTimeoutMs
+            isSubmit ? submitTimeoutMs : readTimeoutMs,
+            { signal: upstreamAbort.signal, reserveBytes: tryReserveUpBytes }
           );
           if (up.statusCode >= 500) {
             return sendJson(res, 502, {
@@ -548,12 +859,23 @@ function createRpcProxyServer(options = {}) {
             });
             res.end(up.body);
           }
-        } catch {
+        } catch (err) {
+          if (clientGone || res.destroyed) return;
+          if (err && (err.code === "INFLIGHT_LIMIT" || err.code === "UPSTREAM_BUSY")) {
+            return sendJson(
+              res,
+              503,
+              { jsonrpc: "2.0", id, error: { code: -32000, message: "Proxy busy; retry shortly" } },
+              { "Retry-After": "1" }
+            );
+          }
           return sendJson(res, 502, {
             jsonrpc: "2.0",
             id,
             error: { code: -32000, message: "Upstream Parano1d node temporarily unavailable" },
           });
+        } finally {
+          if (acquired) upstreamSemaphore.release();
         }
       } catch {
         // H-1: Fail-closed catch-all prevents ANY malformed request from crashing the proxy.
@@ -568,6 +890,11 @@ function createRpcProxyServer(options = {}) {
     }
 
     req.on("end", () => {
+      if (aborted || clientGone) {
+        releaseResources();
+        return;
+      }
+      handlerActive = true;
       handleBodyEnd().catch(() => {
         releaseResources();
         sendJson(res, 400, {
@@ -584,6 +911,13 @@ function createRpcProxyServer(options = {}) {
   server.requestTimeout = Number(options.requestTimeoutMs || 20_000);
   server.keepAliveTimeout = Number(options.keepAliveTimeoutMs || 5_000);
   server.maxConnections = Number(options.maxConnections || 512);
+  server.getProxyStats = () => ({
+    activeInflightBytes,
+    activeIps: activePerIp.size,
+    activePerIp: Object.fromEntries(activePerIp.entries()),
+    activeUpstream: upstreamSemaphore.getActive(),
+    queuedUpstream: upstreamSemaphore.getQueued(),
+  });
 
   return server;
 }
