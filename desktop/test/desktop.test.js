@@ -3,13 +3,79 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
+const http = require("http");
+const https = require("https");
+const net = require("net");
 const os = require("os");
 const path = require("path");
 
 const { createDesktopBridge } = require("../lib/bridge");
 const { createApprovalTicket } = require("../../mcp/lib/approval-bridge");
+const { saveAlertsConfig, readAlertsConfig } = require("../../mcp/lib/alerts");
 const winacl = require("../../mcp/lib/winacl");
 const { runBootstrap } = require("../../mcp/setup");
+
+// L-15: Ensure desktop tests never contact external hosts (api.telegram.org, alerts.example.com).
+const ORIGINAL_HTTPS_REQUEST = https.request;
+function withStubbedHttps(handler, fn) {
+  https.request = handler;
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      https.request = ORIGINAL_HTTPS_REQUEST;
+    });
+}
+function blockAllOutboundHttps() {
+  return () => {
+    throw new Error("Unexpected outbound HTTPS request during offline desktop test");
+  };
+}
+function startStubLoopbackRpc(tip = 300_100) {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        let body = {};
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } catch {
+          // ignore
+        }
+        let result = null;
+        if (body.method === "paranoid_blockCount") result = tip;
+        else if (body.method === "paranoid_getNodeStatus") result = { synced: true, height: tip };
+        else if (body.method === "paranoid_getBlockHeader") {
+          result = { hash: "11".repeat(32), timestamp: Math.floor(Date.now() / 1000) };
+        } else if (body.method === "paranoid_getBlockHash") result = "11".repeat(32);
+        else if (body.method === "paranoid_getEpochAnchor") result = "22".repeat(32);
+        else if (body.method === "paranoid_getObjectInstances") result = [];
+        else if (body.method === "paranoid_estimateFeeDetailed") result = { fee_micronoid: 26_500 };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result }));
+      });
+    });
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      resolve({
+        url: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((r) => srv.close(() => r())),
+      });
+    });
+  });
+}
+function getClosedLoopbackUrl() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = addr.port;
+      srv.close(() => resolve(`http://127.0.0.1:${port}`));
+    });
+  });
+}
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const BIN_NAME = process.platform === "win32" ? "noid-vault-cli.exe" : "noid-vault-cli";
@@ -28,6 +94,7 @@ describe("Electron UI & Security Hardening Static Audit", () => {
       const content = fs.readFileSync(f, "utf8");
       assert.ok(content.includes("Content-Security-Policy"), `${f} must declare CSP`);
       assert.ok(!/style\s*=/i.test(content), `${f} must not contain inline style= attributes`);
+      assert.ok(!/\son[a-z]+\s*=/i.test(content), `${f} must not contain inline on* event handlers`);
       assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(content), `${f} must not contain inline <script> tags`);
       assert.ok(!/<script[^>]*>[^<\s][^<]*<\/script>/i.test(content), `${f} must not contain inline script bodies`);
     }
@@ -40,7 +107,7 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     ];
     for (const f of jsFiles) {
       const content = fs.readFileSync(f, "utf8");
-      assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(content), `${f} must never use innerHTML`);
+      assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(content), `${f} must never use raw HTML injection sinks`);
       assert.ok(!/executeJavaScript/.test(content), `${f} must never use executeJavaScript`);
     }
 
@@ -52,6 +119,8 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     assert.ok(mainSrc.includes("guard.install()"));
     assert.ok(mainSrc.includes("guard.applySession("));
     assert.ok(mainSrc.includes("guard.apply("));
+    assert.ok(mainSrc.includes("requestSingleInstanceLock"));
+    assert.ok(mainSrc.includes("sheetWin === win"));
     assert.ok(!mainSrc.includes("installOnSession"));
     assert.ok(!mainSrc.includes("installOnWebContents"));
     assert.ok(mainSrc.includes("assertMainSender"));
@@ -83,11 +152,26 @@ describe("Electron UI & Security Hardening Static Audit", () => {
     const indexHtml = fs.readFileSync(path.join(__dirname, "..", "ui", "index.html"), "utf8");
     assert.ok(indexHtml.includes('id="create-vault-form"') && indexHtml.includes("novalidate"));
     assert.ok(indexHtml.includes('id="btn-setup-rpc-public"'));
+    // BLOCKER #5, #6, #7 regression assertions:
+    assert.ok(!indexHtml.includes("f-bak-pass") && !appSrc.includes("f-bak-pass"), "Step 2 unused backup passphrase inputs must be removed");
+    assert.ok(indexHtml.includes("Automatic Pre-Broadcast Backup"));
+    assert.ok(indexHtml.includes('id="f-lifetime-cap-note"'));
+    assert.ok(appSrc.includes("MAX_PERIOD_BLOCKS = 259200"));
+    assert.ok(appSrc.includes("Single-window vaults support up to 90 days (259,200 blocks)"));
+    assert.ok(appSrc.includes("resetsRemaining") && appSrc.includes("Single window · No resets"));
     // L-6 + Info wording regression assertions:
     assert.ok(appSrc.includes("(?<![\\d.,])(\\d+)"));
     assert.ok(appSrc.includes("raw_detail"));
     assert.ok(!indexHtml.includes("AUTO-REFUND") && indexHtml.includes("COLD REFUND"));
     assert.ok(indexHtml.includes("MCP ARMED · 12 TOOLS") && appSrc.includes("MCP ARMED · 12 TOOLS"));
+    // BLOCKER 3 + Polish regression assertions:
+    assert.ok(appSrc.includes("hasSyncedLiveTipInSetup"));
+    assert.ok(appSrc.includes("lastKnownLiveTip"));
+    assert.ok(appSrc.includes("recH <= liveTip") && appSrc.includes("recoverAtSubmit <= submitLiveTip"));
+    assert.ok(appSrc.includes("at or below the current block height"));
+    assert.ok(mainSrc.includes("NOID AI Wallet (v1.0.3)"));
+    const mcpProtoSrc = fs.readFileSync(path.join(REPO_ROOT, "mcp", "lib", "mcp-protocol.js"), "utf8");
+    assert.ok(mcpProtoSrc.includes("NOID AI Wallet v1.0.3"));
     // L-2 regression assertion: requireMcpLib checks MODULE_NOT_FOUND and forbids fallback in packaged apps
     const bridgeSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "bridge.js"), "utf8");
     const winaclShimSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "winacl.js"), "utf8");
@@ -151,13 +235,17 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
   it("creates vault with mandatory verified .no1dbackup, enforces freeze/policy, approves ticket, and restores backup", async () => {
     assert.ok(fs.existsSync(CLI_BIN), `expected compiled noid-vault-cli at ${CLI_BIN}`);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-desktop-test-"));
+    const closedRpcUrl = await getClosedLoopbackUrl();
     try {
+      await withStubbedHttps(blockAllOutboundHttps(), async () => {
       const bridge = createDesktopBridge({
         dataDir: tmpDir,
         cliPath: CLI_BIN,
         mcpServerPath: MCP_SERVER,
         fastKdfForTests: false,
       });
+      // L-15: Never probe live 127.0.0.1:9601 during tests.
+      bridge.saveSettings({ rpcUrls: [closedRpcUrl], activeVaultId: null });
 
       const empty = await bridge.getDashboardState();
       assert.equal(empty.hasVault, false);
@@ -235,7 +323,7 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       assert.ok(fs.existsSync(created.backupPath));
       assert.ok(created.depositAddress.length > 20);
 
-      // C2 assertion: cold recovery passphrase MUST NOT exist anywhere on disk in tmpDir!
+      // C2 + M-10 assertion: neither cold recovery passphrase nor human-typed backup passphrase may appear anywhere on disk!
       const walk = (dir) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
           const full = path.join(dir, entry.name);
@@ -243,6 +331,7 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
           else {
             const raw = fs.readFileSync(full, "utf8");
             assert.ok(!raw.includes(COLD_PASS), `cold passphrase leaked to ${full}!`);
+            assert.ok(!raw.includes(BACKUP_PASS), `human backup passphrase stored on disk in ${full}!`);
           }
         }
       };
@@ -260,6 +349,13 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       assert.equal(dash.status.period_budget_noid, "50");
       assert.equal(dash.status.reserve_floor_noid, "10");
       assert.equal(dash.backupExists, true);
+      assert.equal(dash.backupHealthy, true);
+      assert.ok(typeof dash.lastBackupAt === "string" && dash.lastBackupAt.length > 0);
+      assert.equal(dash.finalityTarget, 18);
+      assert.equal(dash.strandedPastBalanceNoid, "0");
+      assert.deepEqual(dash.strandedRoots, []);
+      assert.equal(dash.pendingConfirmations, 0);
+      assert.equal(dash.maxPeriodRiskNoid, "50");
       assert.ok(dash.mcpSnippets.claudeDesktop.json.includes("noid-ai-wallet"));
       assert.ok(!dash.mcpSnippets.claudeDesktop.json.includes(COLD_PASS));
       assert.ok(!dash.mcpSnippets.claudeDesktop.json.includes(BACKUP_PASS));
@@ -335,30 +431,64 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       assert.equal(afterPanic.status.frozen, true);
 
       // v0.2: Consensus AI Escrow + Consensus Subscription (C-1 cold recovery custody!) + Mobile Alerts
-      // Use a distinct payee address (different from demo-agent's cold recovery_key).
+      // L-7 regression: refuse offline escrow/subscription creation (never fall back to stale 300_000!).
       const otherPayee = (await bridge.getDashboardState("restored-agent")).status.spending_key;
-      const esc = await bridge.createEscrowContract({
-        vaultId: "demo-agent",
-        payeeAddress: otherPayee,
-        expiryBlocks: 120,
-        memo: "GPU Batch Job",
-      });
-      assert.ok(esc.escrow_id && esc.escrow_id.startsWith("esc-"));
-      assert.ok(esc.root_address && esc.root_address.length > 20);
-      // C-1 assertion: escrow refund custody MUST be bound to cold recoveryAddress (NEVER hot spending key!)
-      assert.equal(esc.payer_address, created.recoveryAddress);
+      await assert.rejects(
+        () =>
+          bridge.createEscrowContract({
+            vaultId: "demo-agent",
+            payeeAddress: otherPayee,
+            expiryBlocks: 120,
+            memo: "Offline Escrow Must Fail",
+          }),
+        /Node offline/i
+      );
+      await assert.rejects(
+        () =>
+          bridge.createSubscriptionContract({
+            vaultId: "demo-agent",
+            providerAddress: otherPayee,
+            paymentNoid: "5",
+            periodBlocks: 2880,
+            periods: 4,
+            label: "Offline Sub Must Fail",
+          }),
+        /Node offline/i
+      );
 
-      const sub = await bridge.createSubscriptionContract({
-        vaultId: "demo-agent",
-        providerAddress: otherPayee,
-        paymentNoid: "5",
-        periodBlocks: 2880,
-        periods: 4,
-        label: "Inference API",
-      });
-      assert.ok(sub.sub_id && sub.sub_id.startsWith("sub-"));
-      assert.ok(sub.root_address && sub.root_address.length > 20);
-      assert.equal(sub.payer_address, created.recoveryAddress);
+      // Connect to a stub loopback RPC returning a live tip so escrow/sub creation uses fresh live height.
+      const stubRpc = await startStubLoopbackRpc(300_100);
+      try {
+        bridge.saveSettings({ rpcUrls: [stubRpc.url], activeVaultId: "demo-agent" });
+        const esc = await bridge.createEscrowContract({
+          vaultId: "demo-agent",
+          payeeAddress: otherPayee,
+          expiryBlocks: 120,
+          memo: "GPU Batch Job",
+        });
+        assert.ok(esc.escrow_id && esc.escrow_id.startsWith("esc-"));
+        assert.ok(esc.root_address && esc.root_address.length > 20);
+        // C-1 assertion: escrow refund custody MUST be bound to cold recoveryAddress (NEVER hot spending key!)
+        assert.equal(esc.payer_address, created.recoveryAddress);
+
+        const sub = await bridge.createSubscriptionContract({
+          vaultId: "demo-agent",
+          providerAddress: otherPayee,
+          paymentNoid: "5",
+          periodBlocks: 2880,
+          periods: 4,
+          label: "Inference API",
+        });
+        assert.ok(sub.sub_id && sub.sub_id.startsWith("sub-"));
+        assert.ok(sub.root_address && sub.root_address.length > 20);
+        assert.equal(sub.payer_address, created.recoveryAddress);
+
+        var createdEscId = esc.escrow_id;
+        var createdSubId = sub.sub_id;
+      } finally {
+        await stubRpc.close();
+        bridge.saveSettings({ rpcUrls: [closedRpcUrl], activeVaultId: "demo-agent" });
+      }
 
       const alertSave = bridge.saveAlerts({
         enabled: true,
@@ -376,9 +506,9 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
 
       const dashV2 = await bridge.getDashboardState("demo-agent");
       assert.equal(dashV2.contracts.escrows.length, 1);
-      assert.equal(dashV2.contracts.escrows[0].escrow_id, esc.escrow_id);
+      assert.equal(dashV2.contracts.escrows[0].escrow_id, createdEscId);
       assert.equal(dashV2.contracts.subscriptions.length, 1);
-      assert.equal(dashV2.contracts.subscriptions[0].sub_id, sub.sub_id);
+      assert.equal(dashV2.contracts.subscriptions[0].sub_id, createdSubId);
       assert.equal(dashV2.alerts.hasTelegramBotToken, true);
       assert.equal(dashV2.alerts.telegramBotToken, undefined);
       assert.ok(!JSON.stringify(dashV2).includes("SECRET_TEST_TOKEN_DO_NOT_LEAK"));
@@ -426,6 +556,149 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       const badCfg = path.join(tmpDir, "bad_mcp.json");
       fs.writeFileSync(badCfg, "{not valid json");
       assert.throws(() => bridge.installMcpClient("cursor", badCfg));
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Report 18 J3/J4 (M-1, M-2, M-3): wipes hot sessions & writes freeze markers before parallel freeze, reports honest Telegram results, isolates batch errors, honours late freeze/panic, and persists autoShardPoolIds", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-panic-tg-test-"));
+    try {
+      const { EventEmitter } = require("events");
+      let tgUpdates = [];
+      const sentReplies = [];
+      const stubHttps = (opts, cb) => {
+        const req = new EventEmitter();
+        let body = "";
+        req.write = (d) => {
+          body += d;
+        };
+        req.destroy = () => {};
+        req.end = () => {
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          cb(res);
+          const method = String(opts.path || "").split("/").pop();
+          const parsedBody = body ? JSON.parse(body) : {};
+          if (method === "sendMessage") sentReplies.push(parsedBody.text);
+          const out = method === "getUpdates" ? { ok: true, result: tgUpdates.splice(0) } : { ok: true };
+          setImmediate(() => {
+            res.emit("data", Buffer.from(JSON.stringify(out)));
+            res.emit("end");
+          });
+        };
+        return req;
+      };
+
+      await withStubbedHttps(stubHttps, async () => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let shouldFailFreeze = false;
+        let failOnlyVault = null;
+        const freezeObservations = [];
+
+        const bridge = createDesktopBridge({
+          dataDir: tmpDir,
+          cliPath: "/fake/noid-vault-cli",
+          mcpServerPath: MCP_SERVER,
+          runCli: async (_cli, args) => {
+            if (args[0] === "policy" && args[1] === "freeze") {
+              const vp = args[args.indexOf("--vault") + 1];
+              const vid = path.basename(vp, ".vault.json");
+              freezeObservations.push({
+                vid,
+                aHotExists: fs.existsSync(path.join(bridge.paths.walletsDir, "a.hot.pass")),
+                bHotExists: fs.existsSync(path.join(bridge.paths.walletsDir, "b.hot.pass")),
+                aMarkerExists: fs.existsSync(`${bridge.paths.vaultsDir}/a.vault.json.freeze`),
+                bMarkerExists: fs.existsSync(`${bridge.paths.vaultsDir}/b.vault.json.freeze`),
+              });
+              inFlight++;
+              if (inFlight > maxInFlight) maxInFlight = inFlight;
+              await new Promise((r) => setTimeout(r, 80));
+              inFlight--;
+              if (shouldFailFreeze || failOnlyVault === vid) {
+                throw new Error("vault lock timeout");
+              }
+              return { ok: true, policy: { frozen: true } };
+            }
+            return { ok: true };
+          },
+        });
+        bridge.loadSettings();
+        for (const id of ["a", "b"]) {
+          fs.writeFileSync(path.join(bridge.paths.vaultsDir, `${id}.vault.json`), "{}", { mode: 0o600 });
+          fs.writeFileSync(path.join(bridge.paths.walletsDir, `${id}.hot.pass`), "secret-hot", { mode: 0o600 });
+        }
+
+        // J4: autoShardPoolIds persists and populates mcp-host.json shardConfigs.
+        bridge.saveSettings({ rpcUrls: [], activeVaultId: "a", autoShardPoolIds: ["a", "b"] });
+        const hostCfg = JSON.parse(fs.readFileSync(bridge.paths.mcpHostConfigPath, "utf8"));
+        assert.equal(hostCfg.shardConfigs.length, 2);
+
+        // J4: Master Panic wipes ALL .hot.pass files FIRST, writes ALL freeze markers FIRST, and freezes in parallel.
+        const panicRes = await bridge.triggerMasterPanic();
+        assert.equal(panicRes.ok, true);
+        assert.equal(panicRes.wipedHotSessions, 2);
+        assert.deepEqual(panicRes.frozenVaults, ["a", "b"]);
+        assert.equal(maxInFlight, 2);
+        for (const obs of freezeObservations) {
+          assert.equal(obs.aHotExists, false);
+          assert.equal(obs.bHotExists, false);
+          assert.equal(obs.aMarkerExists, true);
+          assert.equal(obs.bMarkerExists, true);
+        }
+
+        // J3: Honest Telegram replies + per-command error isolation + late /freeze & /panic acceptance.
+        saveAlertsConfig(bridge.paths.alertsConfigPath, {
+          enabled: true,
+          telegramBotToken: "123456789:" + "A".repeat(30),
+          telegramChatId: "1234567",
+          lastUpdateId: 1,
+        });
+        const now = () => Math.floor(Date.now() / 1000);
+        const msg = (id, text, age = 0) => ({
+          update_id: id,
+          message: { chat: { id: 1234567 }, from: { id: 1234567, is_bot: false }, date: now() - age, text },
+        });
+
+        // 1) Every freeze fails -> reply must say FREEZE FAILED (never FROZEN immediately).
+        shouldFailFreeze = true;
+        sentReplies.length = 0;
+        tgUpdates = [msg(2, "/freeze")];
+        await bridge.pollTelegramOnce();
+        assert.match(sentReplies[0], /FREEZE FAILED/i);
+        assert.ok(!/FROZEN immediately/i.test(sentReplies[0]));
+
+        // 2) Panic with every freeze failing -> truthful failure alert AND reply & actual wipedHotSessions=0.
+        sentReplies.length = 0;
+        tgUpdates = [msg(3, "/panic")];
+        await bridge.pollTelegramOnce();
+        assert.match(sentReplies[0], /Froze 0\/2 vault\(s\) and wiped 0 hot session\(s\)/i);
+        assert.match(sentReplies[0], /WARNING: 2 vault freeze call\(s\) failed/i);
+        assert.match(sentReplies[1], /FREEZE FAILED/i);
+        assert.match(sentReplies[1], /Wiped 0 hot session/i);
+        assert.ok(sentReplies.every((r) => !/all agent shards frozen/i.test(r)));
+
+        // 3) Batch with failing targeted freeze:a followed by /panic -> /panic MUST still run and reply.
+        shouldFailFreeze = false;
+        failOnlyVault = "a";
+        sentReplies.length = 0;
+        tgUpdates = [msg(4, "freeze:a"), msg(5, "/panic")];
+        const batchRes = await bridge.pollTelegramOnce();
+        assert.equal(batchRes.handled, 2);
+        assert.match(sentReplies[0], /FREEZE FAILED/i);
+        assert.ok(sentReplies.some((r) => /PARTIAL FREEZE \(1\/2\)/i.test(r)));
+        assert.equal(readAlertsConfig(bridge.paths.alertsConfigPath).lastUpdateId, 5);
+
+        // 4) Late /freeze (5 min old) MUST be honoured; late /approve (5 min old) MUST still be dropped.
+        failOnlyVault = null;
+        sentReplies.length = 0;
+        tgUpdates = [msg(6, "/freeze", 300), msg(7, "/approve deadbeef", 300)];
+        const lateRes = await bridge.pollTelegramOnce();
+        assert.equal(lateRes.handled, 1);
+        assert.match(sentReplies[0], /Frozen 2\/2 vault/i);
+      });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -482,7 +755,7 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
       assert.match(hostCfg.cliSha256, /^[0-9a-f]{64}$/);
       assert.deepEqual(boot.npx_mcp_entry.args, [
         "-y",
-        "@00para/noid-ai-wallet-mcp@1.0.2",
+        "@00para/noid-ai-wallet-mcp@1.0.3",
         "--config",
         boot.mcp_config_path,
       ]);
@@ -517,6 +790,225 @@ describe("Desktop Bridge + Real noid-vault-cli Binary", () => {
         false,
         "offline backup passphrase must NOT be copied to disk by default"
       );
+      const offlineHostCfg = JSON.parse(fs.readFileSync(offlineBoot.mcp_config_path, "utf8"));
+      assert.equal(offlineHostCfg.backupOut, offlineBoot.backup_path);
+      assert.equal(offlineHostCfg.backupPassphraseFile, path.resolve(offlinePassFile));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows createAgentVault without human-typed backupPassphrase, computes exact singleWindowBudget, and passes atomic backup flags on escrow/sub create", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "noid-bridge-unit-"));
+    try {
+      const cliCalls = [];
+      let statusOverride = {
+        ok: true,
+        vault_id: "auto-bak",
+        label: "Auto Bak",
+        recovery_key: "o1ppppppppppppppppppppppppppppppppppppppppppppppppppppp234567",
+        spending_key: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+        balance_micronoid: 100_000_000,
+        remaining_budget_micronoid: 25_000_000,
+        period_budget_micronoid: 25_000_000,
+        reserve_floor_micronoid: 10_000_000,
+        period_blocks: 2880,
+        next_reset_height: 300_500,
+        recover_at: 301_000,
+        blocks_until_reset: 400,
+        blocks_until_recover: 900,
+        current_tip: 300_100,
+        single_window_budget: true, // stale/wrong flag should be ignored in favor of next_reset_height < recover_at!
+        frozen: false,
+        closed: false,
+      };
+      const bridge = createDesktopBridge({
+        dataDir: tmpDir,
+        cliPath: "/fake/noid-vault-cli",
+        mcpServerPath: MCP_SERVER,
+        runCli: async (_cli, args) => {
+          cliCalls.push(args);
+          if (args[0] === "keygen") {
+            const outPath = args[args.indexOf("--out") + 1];
+            fs.writeFileSync(outPath, "{}", { mode: 0o600 });
+            return {
+              address: args.includes("recovery")
+                ? "o1ppppppppppppppppppppppppppppppppppppppppppppppppppppp234567"
+                : "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+            };
+          }
+          if (args[0] === "create") {
+            const vp = args[args.indexOf("--vault") + 1];
+            const bp = args[args.indexOf("--backup-out") + 1];
+            fs.writeFileSync(vp, "{}", { mode: 0o600 });
+            fs.writeFileSync(bp, "encrypted", { mode: 0o600 });
+            return {
+              ok: true,
+              root_address: "o1rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr234567",
+              opening_sha256: "aa".repeat(32),
+              backup: { ok: true },
+            };
+          }
+          if (args[0] === "status" || args[0] === "sync") return statusOverride;
+          if (args[0] === "restore") return { ok: true };
+          if (args[0] === "receipts") return { vault_id: "auto-bak", receipts: [], audit_events: [] };
+          if (args[0] === "escrow" && args[1] === "create") {
+            return { ok: true, escrow_id: args[args.indexOf("--escrow-id") + 1], root_address: "o1e" + "r".repeat(58) };
+          }
+          if (args[0] === "sub" && args[1] === "create") {
+            return { ok: true, sub_id: args[args.indexOf("--sub-id") + 1], root_address: "o1s" + "r".repeat(58) };
+          }
+          throw new Error(`unexpected cli: ${args.join(" ")}`);
+        },
+      });
+
+      // Default dedicated auto-backup key mode works cleanly with backupPassphrase: null.
+      const created = await bridge.createAgentVault({
+        vaultId: "auto-bak",
+        label: "Auto Bak",
+        budgetNoid: "25",
+        reserveNoid: "10",
+        startHeight: 300_000,
+        periodBlocks: 2880,
+        recoverAt: 320_160,
+        recoveryPassphrase: "cold-only-passphrase-999",
+        backupPassphrase: null,
+      });
+      assert.equal(created.ok, true);
+      assert.equal(created.autoBackupUsesDedicatedKey, true);
+      assert.ok(fs.existsSync(path.join(bridge.paths.backupsDir, "auto-bak.auto-backup.pass")));
+
+      // Disabling auto-backup refresh still requires an explicit 8+ char backupPassphrase.
+      await assert.rejects(
+        () =>
+          bridge.createAgentVault({
+            vaultId: "no-auto-no-pass",
+            label: "Bad",
+            budgetNoid: "25",
+            reserveNoid: "10",
+            startHeight: 300_000,
+            periodBlocks: 2880,
+            recoverAt: 320_160,
+            recoveryPassphrase: "cold-only-passphrase-999",
+            backupPassphrase: null,
+            enableAutoBackupRefresh: false,
+          }),
+        /at least 8 characters/i
+      );
+
+      // BLOCKER #5: next_reset_height (300_500) < recover_at (301_000) => singleWindowBudget MUST be false!
+      const multiDash = await bridge.getDashboardState("auto-bak");
+      assert.equal(multiDash.singleWindowBudget, false);
+
+      // When next_reset_height >= recover_at => singleWindowBudget MUST be true!
+      statusOverride = { ...statusOverride, next_reset_height: 301_000, recover_at: 301_000 };
+      const singleDash = await bridge.getDashboardState("auto-bak");
+      assert.equal(singleDash.singleWindowBudget, true);
+
+      // L-7 + atomic backup flags on escrow create / sub create (no separate `backup` CLI call!)
+      cliCalls.length = 0;
+      bridge.saveSettings({ rpcUrls: [], activeVaultId: "auto-bak" });
+      await assert.rejects(
+        () =>
+          bridge.createEscrowContract({
+            vaultId: "auto-bak",
+            payeeAddress: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+            expiryBlocks: 120,
+          }),
+        /Node offline/i
+      );
+
+      bridge.saveSettings({ rpcUrls: ["http://127.0.0.1:19999"], activeVaultId: "auto-bak" });
+      const prevTip = statusOverride.current_tip;
+      statusOverride = { ...statusOverride, current_tip: 0 };
+      await assert.rejects(
+        () =>
+          bridge.createSubscriptionContract({
+            vaultId: "auto-bak",
+            providerAddress: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+            paymentNoid: "5",
+            periodBlocks: 2880,
+            periods: 2,
+          }),
+        /Node offline/i
+      );
+      statusOverride = { ...statusOverride, current_tip: prevTip };
+      await bridge.createEscrowContract({
+        vaultId: "auto-bak",
+        payeeAddress: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+        expiryBlocks: 120,
+      });
+      await bridge.createSubscriptionContract({
+        vaultId: "auto-bak",
+        providerAddress: "o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq234567",
+        paymentNoid: "5",
+        periodBlocks: 2880,
+        periods: 2,
+      });
+      const escCall = cliCalls.find((c) => c[0] === "escrow" && c[1] === "create");
+      const subCall = cliCalls.find((c) => c[0] === "sub" && c[1] === "create");
+      assert.ok(escCall.includes("--vault") && escCall.includes("--backup-out") && escCall.includes("--backup-passphrase-file"));
+      assert.ok(subCall.includes("--vault") && subCall.includes("--backup-out") && subCall.includes("--backup-passphrase-file"));
+      assert.equal(cliCalls.filter((c) => c[0] === "backup").length, 0, "must not run separate post-create backup call");
+
+      // BLOCKER 3: createAgentVault refuses creating an already-expired vault when live tip is known.
+      await assert.rejects(
+        () =>
+          bridge.createAgentVault({
+            vaultId: "expired-req-tip",
+            label: "Expired",
+            budgetNoid: "25",
+            reserveNoid: "10",
+            startHeight: 300_000,
+            periodBlocks: 2880,
+            recoverAt: 305_000,
+            currentTip: 305_000,
+            recoveryPassphrase: "cold-only-passphrase-999",
+            backupPassphrase: null,
+          }),
+        /must be strictly greater than current block height/i
+      );
+
+      const liveStub = await startStubLoopbackRpc(310_000);
+      try {
+        bridge.saveSettings({ rpcUrls: [liveStub.url], activeVaultId: "auto-bak" });
+        await assert.rejects(
+          () =>
+            bridge.createAgentVault({
+              vaultId: "expired-rpc-tip",
+              label: "Expired RPC",
+              budgetNoid: "25",
+              reserveNoid: "10",
+              startHeight: 300_000,
+              periodBlocks: 2880,
+              recoverAt: 309_999,
+              recoveryPassphrase: "cold-only-passphrase-999",
+              backupPassphrase: null,
+            }),
+          /must be strictly greater than current block height \(310000\)/i
+        );
+      } finally {
+        await liveStub.close();
+      }
+      bridge.saveSettings({ rpcUrls: [], activeVaultId: "auto-bak" });
+
+      // Polish #1: restoreFromBackup resets lastExportedBackupSeqByVault & lastExportedAtByVault.
+      const preRestoreSettings = bridge.loadSettings();
+      preRestoreSettings.lastExportedBackupSeqByVault["auto-bak"] = 10;
+      preRestoreSettings.lastExportedAtByVault["auto-bak"] = new Date().toISOString();
+      bridge.saveSettings(preRestoreSettings);
+      statusOverride = { ...statusOverride, backup_seq: 1 };
+      const beforeRestore = await bridge.getDashboardState("auto-bak");
+      assert.equal(beforeRestore.offDeviceBackupCurrent, true);
+
+      const fakeBackup = path.join(tmpDir, "old.no1dbackup");
+      fs.writeFileSync(fakeBackup, "bak", { mode: 0o600 });
+      await bridge.restoreFromBackup(fakeBackup, "auto-bak", "backup-passphrase-123");
+      const afterRestoreSettings = bridge.loadSettings();
+      assert.equal(afterRestoreSettings.lastExportedBackupSeqByVault["auto-bak"], undefined);
+      assert.equal(afterRestoreSettings.lastExportedAtByVault["auto-bak"], undefined);
+      const afterRestore = await bridge.getDashboardState("auto-bak");
+      assert.equal(afterRestore.offDeviceBackupCurrent, false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

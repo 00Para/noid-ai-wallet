@@ -13,6 +13,7 @@
 //!     4. tip skew `<= 2` blocks
 //!     5. identical block hash at `min(tip_a, tip_b)`
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
@@ -321,7 +322,7 @@ impl NoidRpc for HttpJsonRpc {
     }
 }
 
-fn parse_http_json_rpc_response(raw: &[u8]) -> Result<Value, RpcError> {
+pub fn parse_http_json_rpc_response(raw: &[u8]) -> Result<Value, RpcError> {
     let sep = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -333,6 +334,9 @@ fn parse_http_json_rpc_response(raw: &[u8]) -> Result<Value, RpcError> {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| RpcError::Transport("invalid HTTP status line".into()))?;
+    if status_code != 200 {
+        return Err(RpcError::Transport(format!("HTTP status {status_code}")));
+    }
     let is_chunked = headers.lines().any(|l| {
         let low = l.to_ascii_lowercase();
         low.starts_with("transfer-encoding:") && low.contains("chunked")
@@ -381,6 +385,9 @@ fn decode_chunked(mut input: &[u8]) -> Result<Vec<u8>, RpcError> {
 }
 
 fn extract_rpc_result(parsed: Value, http_status: u16) -> Result<Value, RpcError> {
+    if http_status != 200 {
+        return Err(RpcError::Transport(format!("HTTP status {http_status}")));
+    }
     if let Some(err) = parsed.get("error").filter(|v| !v.is_null()) {
         let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
         let message = err
@@ -389,9 +396,6 @@ fn extract_rpc_result(parsed: Value, http_status: u16) -> Result<Value, RpcError
             .unwrap_or("unknown rpc error")
             .to_string();
         return Err(RpcError::Remote { code, message });
-    }
-    if http_status != 200 {
-        return Err(RpcError::Transport(format!("HTTP status {http_status}")));
     }
     parsed
         .get("result")
@@ -517,6 +521,12 @@ impl NoidRpc for ExecHttpsJsonRpc {
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .ok_or_else(|| RpcError::Transport("invalid curl HTTP status".into()))?;
+        if http_code != 200 {
+            return Err(RpcError::Transport(format!(
+                "HTTP status {http_code} from {}",
+                self.host_display
+            )));
+        }
         let parsed: Value = serde_json::from_slice(&raw_out[..split_pos]).map_err(|e| {
             RpcError::Decode(format!(
                 "invalid JSON-RPC from {} (HTTP {http_code}): {e}",
@@ -591,13 +601,16 @@ pub fn rpc_object_instances(
     // Request up to 64 instances to prevent dust-UTXO pagination hiding.
     let v = rpc.call("paranoid_getObjectInstances", json!([opening_hex, 0, 64]))?;
     let list = v
-        .get("instances")
-        .or_else(|| v.get("slots"))
+        .get("slots")
+        .or_else(|| v.get("instances"))
         .and_then(|x| x.as_array())
         .or_else(|| v.as_array())
         .ok_or_else(|| RpcError::Decode("paranoid_getObjectInstances: missing array".into()))?;
     let mut out = Vec::with_capacity(list.len());
     for item in list {
+        if item.get("empty").and_then(|x| x.as_bool()) == Some(true) {
+            continue;
+        }
         let slot_index_u64 = item
             .get("slot_index")
             .or_else(|| item.get("slot"))
@@ -610,9 +623,13 @@ pub fn rpc_object_instances(
             .and_then(|x| x.as_u64())
             .ok_or_else(|| RpcError::Decode("instance missing creation_id".into()))?;
         let amount = item
-            .get("amount")
+            .get("value")
+            .or_else(|| item.get("amount"))
             .and_then(|x| x.as_u64())
-            .ok_or_else(|| RpcError::Decode("instance missing amount".into()))?;
+            .ok_or_else(|| RpcError::Decode("instance missing value/amount".into()))?;
+        if amount == 0 {
+            continue;
+        }
         let owner = item
             .get("owner")
             .and_then(|x| x.as_str())
@@ -630,12 +647,212 @@ pub fn rpc_object_instances(
 
 pub fn rpc_estimate_fee(rpc: &dyn NoidRpc, inputs: u64, outputs: u64) -> Result<u64, RpcError> {
     let v = rpc.call("paranoid_estimateFeeDetailed", json!([inputs, outputs]))?;
-    v.get("fee")
+    v.get("fee_micronoid")
+        .or_else(|| v.get("fee"))
         .or_else(|| v.get("total_fee"))
         .or_else(|| v.get("recommended_fee"))
         .and_then(|x| x.as_u64())
         .or_else(|| v.as_u64())
-        .ok_or_else(|| RpcError::Decode("paranoid_estimateFeeDetailed: missing fee".into()))
+        .ok_or_else(|| RpcError::Decode("paranoid_estimateFeeDetailed: missing fee_micronoid".into()))
+}
+
+pub fn rpc_get_mempool_entry(rpc: &dyn NoidRpc, txid: &str) -> Result<Option<Value>, RpcError> {
+    match rpc.call("paranoid_getMempoolEntry", json!([txid])) {
+        Ok(Value::Null) => Ok(None),
+        Ok(v) => Ok(Some(v)),
+        Err(RpcError::Remote { code, .. }) if code == -32004 || code == -5 => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Returns `Ok(Some(true))` if tx is in mempool, `Ok(Some(false))` if confirmed absent,
+/// `Ok(None)` if the node/mock returns `-32601` (method not found), and `Err` on transport/consensus failure.
+pub fn rpc_tx_in_mempool(rpc: &dyn NoidRpc, txid: &str) -> Result<Option<bool>, RpcError> {
+    match rpc_get_mempool_entry(rpc, txid) {
+        Ok(Some(_)) => Ok(Some(true)),
+        Ok(None) => Ok(Some(false)),
+        Err(RpcError::Remote { code: -32601, .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_slot_hints_value(v: Value) -> Result<Vec<u32>, RpcError> {
+    let arr = v
+        .as_array()
+        .or_else(|| v.get("slots").and_then(|x| x.as_array()))
+        .or_else(|| v.get("hints").and_then(|x| x.as_array()))
+        .ok_or_else(|| RpcError::Decode("slot hints: expected array of u32".into()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let u = item
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| RpcError::Decode("slot hints: invalid u32 element".into()))?;
+        out.push(u);
+    }
+    Ok(out)
+}
+
+pub fn rpc_get_slot_hints_salted(
+    rpc: &dyn NoidRpc,
+    count: u32,
+    salt_hex: &str,
+) -> Result<Vec<u32>, RpcError> {
+    match rpc.call("paranoid_getSlotHintsSalted", json!([count, salt_hex])) {
+        Ok(v) => parse_slot_hints_value(v),
+        Err(RpcError::Remote { code: -32601, .. }) => {
+            let v = rpc.call("paranoid_getSlotHints", json!([count]))?;
+            parse_slot_hints_value(v)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn rpc_get_block_hash(rpc: &dyn NoidRpc, height: u64) -> Result<Option<String>, RpcError> {
+    match rpc.call("paranoid_getBlockHash", json!([height])) {
+        Ok(Value::Null) => Ok(None),
+        Ok(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_ascii_lowercase()))
+            }
+        }
+        Ok(v) => Ok(v
+            .get("hash")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_ascii_lowercase())),
+        Err(RpcError::Remote { code: -32601, .. }) => {
+            match rpc.call("paranoid_getBlockHeader", json!([height])) {
+                Ok(Value::Null) => Ok(None),
+                Ok(v) => Ok(v
+                    .get("hash")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_ascii_lowercase())),
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub const MAX_SLOT_CONFLICT_RETRIES: usize = 6;
+
+/// Heuristic for JSON-RPC Remote error messages that indicate an uncertain upstream/proxy failure
+/// rather than a definitive consensus rejection.
+pub fn is_uncertain_remote_error(code: i64, message: &str) -> bool {
+    let low = message.to_ascii_lowercase();
+    if matches!(code, -32098 | -32099 | -32603)
+        && (low.contains("upstream") || low.contains("unavailable") || low.contains("timeout"))
+    {
+        return true;
+    }
+    let needles = [
+        "upstream",
+        "unavailable",
+        "timeout",
+        "timed out",
+        "gateway",
+        "502",
+        "503",
+        "504",
+        "429",
+        "rate limit",
+        "overloaded",
+        "connection",
+        "reset by peer",
+        "broken pipe",
+        "proxy",
+        "temporarily",
+        "try again",
+    ];
+    needles.iter().any(|n| low.contains(n))
+}
+
+/// Detect whether a node rejection indicates an output slot occupancy/conflict error (C-3).
+pub fn is_slot_conflict_error(message: &str) -> bool {
+    let low = message.to_ascii_lowercase();
+    low.contains("occupied")
+        || low.contains("slot already")
+        || low.contains("slot conflict")
+        || low.contains("slotconflict")
+        || low.contains("outputslotnotempty")
+        || low.contains("outputslotoccupied")
+        || low.contains("slot in use")
+        || (low.contains("output slot") && low.contains("slot"))
+}
+
+/// Pick `needed` distinct, non-adjacent empty output slot indices using `paranoid_getSlotHintsSalted`
+/// (with fallback to `paranoid_getSlotHints`, and deterministic non-adjacent fallback for minimal
+/// mocks that return `-32601`). Never returns `input_slot` or any slot in `exclude_slots`.
+pub fn pick_output_slots(
+    rpc: &dyn NoidRpc,
+    needed: usize,
+    input_slot: u32,
+    exclude_slots: &[u32],
+    attempt: usize,
+) -> Result<Vec<u32>, String> {
+    if needed == 0 {
+        return Ok(Vec::new());
+    }
+    let mut excluded: HashSet<u32> = exclude_slots.iter().copied().collect();
+    excluded.insert(input_slot);
+
+    let mut salt = [0u8; 16];
+    getrandom::getrandom(&mut salt).map_err(|e| format!("getrandom slot salt: {e}"))?;
+    let salt_hex = hex::encode(salt);
+
+    let mut picked: Vec<u32> = Vec::with_capacity(needed);
+    let request_count = u32::try_from(needed.saturating_add(16)).unwrap_or(32);
+
+    match rpc_get_slot_hints_salted(rpc, request_count, &salt_hex) {
+        Ok(hints) => {
+            for s in hints {
+                if !excluded.contains(&s) && !picked.contains(&s) {
+                    picked.push(s);
+                    if picked.len() == needed {
+                        return Ok(picked);
+                    }
+                }
+            }
+        }
+        Err(RpcError::Remote { code: -32601, .. }) => {
+            // Minimal mock does not implement getSlotHintsSalted/getSlotHints; fall through to
+            // salted non-adjacent fallback below.
+        }
+        Err(e) => return Err(format!("getSlotHintsSalted: {e}")),
+    }
+
+    // Fallback: pick distinct non-adjacent slots in [1024, 16_000_000), explicitly avoiding
+    // `input_slot`, `input_slot + 1`, `input_slot + 2`, and all `exclude_slots`.
+    excluded.insert(input_slot.saturating_add(1));
+    excluded.insert(input_slot.saturating_add(2));
+
+    let mut seed_input = Vec::with_capacity(32);
+    seed_input.extend_from_slice(&salt);
+    seed_input.extend_from_slice(&input_slot.to_le_bytes());
+    seed_input.extend_from_slice(&(attempt as u64).to_le_bytes());
+
+    let mut counter: u32 = 0;
+    while picked.len() < needed && counter < 4096 {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(&seed_input);
+        h.update(counter.to_le_bytes());
+        let digest = h.finalize();
+        let raw = u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]);
+        let candidate = 1024 + (raw % 15_998_000);
+        if !excluded.contains(&candidate) && !picked.contains(&candidate) {
+            picked.push(candidate);
+        }
+        counter += 1;
+    }
+
+    if picked.len() < needed {
+        return Err("failed to allocate enough distinct empty output slots".to_string());
+    }
+    Ok(picked)
 }
 
 pub fn rpc_get_tx(rpc: &dyn NoidRpc, txid: &str) -> Result<Option<TxStatusInfo>, RpcError> {
@@ -643,21 +860,32 @@ pub fn rpc_get_tx(rpc: &dyn NoidRpc, txid: &str) -> Result<Option<TxStatusInfo>,
         Ok(Value::Null) => Ok(None),
         Ok(v) => {
             let inclusion_height = v
-                .get("block_height")
+                .get("height")
+                .or_else(|| v.get("block_height"))
                 .or_else(|| v.get("inclusion_height"))
-                .or_else(|| v.get("height"))
-                .and_then(|x| x.as_u64());
+                .and_then(|x| x.as_u64())
+                .filter(|&h| h > 0);
             let block_hash = v
                 .get("block_hash")
                 .and_then(|x| x.as_str())
                 .map(|s| s.to_ascii_lowercase());
-            let confirmations = v
-                .get("confirmations")
-                .and_then(|x| x.as_u64())
-                .unwrap_or(0);
-            let confirmed = inclusion_height.is_some()
-                && (confirmations > 0
-                    || v.get("confirmed").and_then(|x| x.as_bool()).unwrap_or(false));
+            let dual_pending = v
+                .get("dual_pending")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let confirmations = if dual_pending {
+                0
+            } else {
+                v.get("confirmations")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0)
+            };
+            let explicit_confirmed = v.get("confirmed").and_then(|x| x.as_bool());
+            // Real Parano1d v2.1.0 TxInfo contains {tx_hash, height, block_hash, tx_position}
+            // without `confirmed` or `confirmations`. Any entry with height > 0 is mined unless
+            // explicitly marked `confirmed: false` or `dual_pending: true`.
+            let confirmed =
+                !dual_pending && inclusion_height.is_some() && explicit_confirmed.unwrap_or(true);
             Ok(Some(TxStatusInfo {
                 txid: txid.to_string(),
                 confirmed,
@@ -679,16 +907,50 @@ pub fn rpc_submit_tx_intent(rpc: &dyn NoidRpc, intent_hex: &str) -> Result<Strin
         .ok_or_else(|| RpcError::Decode("paranoid_submitTxIntent: missing txid".into()))
 }
 
-/// Check 18-block Parano1d finality strictly from `paranoid_getTx` + current tip.
-pub fn is_tx_final(info: &TxStatusInfo, tip_height: u64) -> bool {
+/// Compute real confirmation depth from `inclusion_height` and current `tip_height`.
+/// Works with both real Parano1d v2.1.0 `TxInfo` (which omits `confirmations`) and legacy mocks.
+pub fn tx_confirmations(info: &TxStatusInfo, tip_height: u64) -> u64 {
     let Some(inc) = info.inclusion_height else {
-        return false;
+        return 0;
     };
-    if !info.confirmed || tip_height < inc {
-        return false;
+    if !info.confirmed || inc == 0 || tip_height < inc {
+        return 0;
     }
     let depth = tip_height.saturating_sub(inc).saturating_add(1);
-    depth >= NOID_FINALITY_DEPTH && info.confirmations >= NOID_FINALITY_DEPTH
+    if info.confirmations > 0 {
+        depth.min(info.confirmations)
+    } else {
+        depth
+    }
+}
+
+/// Check 18-block Parano1d finality from `paranoid_getTx` + current tip.
+pub fn is_tx_final(info: &TxStatusInfo, tip_height: u64) -> bool {
+    tx_confirmations(info, tip_height) >= NOID_FINALITY_DEPTH
+}
+
+/// Verify that `info.block_hash` (when present) matches the canonical chain block hash at
+/// `info.inclusion_height`. Returns `Ok(true)` if canonical or if a minimal mock does not
+/// implement `getBlockHash`/`getBlockHeader` (`-32601`); returns `Ok(false)` if reorged.
+pub fn is_tx_canonical(rpc: &dyn NoidRpc, info: &TxStatusInfo) -> Result<bool, RpcError> {
+    if !info.confirmed {
+        return Ok(false);
+    }
+    let Some(inc) = info.inclusion_height else {
+        return Ok(false);
+    };
+    let Some(ref bh) = info.block_hash else {
+        return Ok(true);
+    };
+    if bh.is_empty() {
+        return Ok(true);
+    }
+    match rpc_get_block_hash(rpc, inc) {
+        Ok(Some(canon)) => Ok(canon.eq_ignore_ascii_case(bh)),
+        Ok(None) => Ok(false),
+        Err(RpcError::Remote { code: -32601, .. }) => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -830,6 +1092,94 @@ impl VaultRpcClient {
     }
 }
 
+/// Merge `paranoid_getTx` across two independent remote nodes, preventing premature 1-confirmation
+/// finalization when one node is 1-2 blocks behind the other (C-2 / H-1).
+pub fn dual_rpc_get_tx(
+    a: &dyn NoidRpc,
+    host_a: &str,
+    b: &dyn NoidRpc,
+    host_b: &str,
+    txid: &str,
+) -> Result<Value, RpcError> {
+    let ta = rpc_get_tx(a, txid)?;
+    let tb = rpc_get_tx(b, txid)?;
+    match (ta, tb) {
+        (None, None) => Ok(Value::Null),
+        (Some(ia), Some(ib)) => {
+            if ia.confirmed != ib.confirmed
+                || ia.inclusion_height != ib.inclusion_height
+                || ia.block_hash != ib.block_hash
+            {
+                return Err(RpcError::Consensus(format!(
+                    "dual-RPC paranoid_getTx disagreement between {host_a} and {host_b}"
+                )));
+            }
+            let confs = if ia.confirmations > 0 && ib.confirmations > 0 {
+                ia.confirmations.min(ib.confirmations)
+            } else {
+                0
+            };
+            Ok(json!({
+                "confirmed": ia.confirmed,
+                "height": ia.inclusion_height,
+                "block_height": ia.inclusion_height,
+                "block_hash": ia.block_hash,
+                "confirmations": confs,
+            }))
+        }
+        (Some(info), None) | (None, Some(info)) => {
+            let tip = rpc_block_count(a)?.min(rpc_block_count(b)?);
+            if let Some(inc) = info.inclusion_height {
+                if tip >= inc.saturating_add(NOID_FINALITY_DEPTH) {
+                    // Past finality depth: one node already pruned this finalized tx.
+                    return Ok(Value::Null);
+                }
+            }
+            // Recent tx seen on one node while the other node has not caught up yet:
+            // keep it unconfirmed so sync stays awaiting_finality instead of falling through
+            // into state-based pruned reconciliation!
+            Ok(json!({
+                "tx_hash": txid,
+                "height": info.inclusion_height,
+                "block_height": info.inclusion_height,
+                "block_hash": info.block_hash,
+                "confirmed": false,
+                "confirmations": 0,
+                "dual_pending": true,
+            }))
+        }
+    }
+}
+
+/// Merge `paranoid_getObjectInstances` across two independent remote nodes, sorting slots by
+/// `slot_index` so benign node ordering differences never cause false consensus errors.
+pub fn dual_rpc_object_instances(
+    a: &dyn NoidRpc,
+    host_a: &str,
+    b: &dyn NoidRpc,
+    host_b: &str,
+    opening_hex: &str,
+) -> Result<Value, RpcError> {
+    let mut sa = rpc_object_instances(a, opening_hex)?;
+    let mut sb = rpc_object_instances(b, opening_hex)?;
+    sa.sort_by_key(|s| (s.slot_index, s.creation_id));
+    sb.sort_by_key(|s| (s.slot_index, s.creation_id));
+    if sa != sb {
+        return Err(RpcError::Consensus(format!(
+            "dual-RPC disagreement on paranoid_getObjectInstances between {host_a} and {host_b}"
+        )));
+    }
+    Ok(json!({
+        "slots": sa.into_iter().map(|s| json!({
+            "slot_index": s.slot_index,
+            "value": s.amount,
+            "creation_id": s.creation_id,
+            "owner": s.owner,
+            "empty": false,
+        })).collect::<Vec<_>>()
+    }))
+}
+
 impl NoidRpc for VaultRpcClient {
     fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         match self {
@@ -849,43 +1199,75 @@ impl NoidRpc for VaultRpcClient {
                         Ok(json!(ta.min(tb)))
                     }
                     "paranoid_estimateFeeDetailed" => {
-                        let fa = rpc_estimate_fee(a, 1, 2)?;
-                        let fb = rpc_estimate_fee(b, 1, 2)?;
+                        let inputs = params.get(0).and_then(|v| v.as_u64()).unwrap_or(1);
+                        let outputs = params.get(1).and_then(|v| v.as_u64()).unwrap_or(2);
+                        let fa = rpc_estimate_fee(a, inputs, outputs)?;
+                        let fb = rpc_estimate_fee(b, inputs, outputs)?;
                         if fa > fb.saturating_mul(4) || fb > fa.saturating_mul(4) {
                             return Err(RpcError::Consensus(format!(
                                 "dual-RPC fee estimate diverged excessively ({fa} vs {fb})"
                             )));
                         }
-                        Ok(json!({ "fee": fa.max(fb) }))
+                        let agreed = fa.max(fb);
+                        Ok(json!({ "fee_micronoid": agreed, "fee": agreed }))
                     }
                     "paranoid_getTx" => {
                         let txid = params.get(0).and_then(|v| v.as_str()).unwrap_or("");
-                        let ta = rpc_get_tx(a, txid)?;
-                        let tb = rpc_get_tx(b, txid)?;
-                        match (ta, tb) {
-                            (None, None) => Ok(Value::Null),
-                            (Some(ia), Some(ib)) => {
-                                if ia.confirmed != ib.confirmed
-                                    || ia.inclusion_height != ib.inclusion_height
-                                    || ia.block_hash != ib.block_hash
-                                {
-                                    return Err(RpcError::Consensus(format!(
-                                        "dual-RPC paranoid_getTx disagreement between {} and {}",
-                                        a.host(),
-                                        b.host()
-                                    )));
-                                }
-                                Ok(json!({
-                                    "confirmed": ia.confirmed,
-                                    "block_height": ia.inclusion_height,
-                                    "block_hash": ia.block_hash,
-                                    "confirmations": ia.confirmations.min(ib.confirmations),
-                                }))
+                        dual_rpc_get_tx(a, a.host(), b, b.host(), txid)
+                    }
+                    "paranoid_getMempoolEntry" => {
+                        let txid = params.get(0).and_then(|v| v.as_str()).unwrap_or("");
+                        let ma = rpc_get_mempool_entry(a, txid);
+                        let mb = rpc_get_mempool_entry(b, txid);
+                        match (ma, mb) {
+                            (Ok(Some(v)), _) | (_, Ok(Some(v))) => Ok(v),
+                            (Ok(None), Ok(None)) => Ok(Value::Null),
+                            (Ok(None), Err(RpcError::Remote { code: -32601, .. }))
+                            | (Err(RpcError::Remote { code: -32601, .. }), Ok(None)) => {
+                                Ok(Value::Null)
                             }
-                            _ => Ok(Value::Null),
+                            (Err(e), _) => Err(e),
+                            (_, Err(e)) => Err(e),
                         }
                     }
-                    "paranoid_getEpochAnchor" | "paranoid_getObjectInstances" => {
+                    "paranoid_getSlotHintsSalted" | "paranoid_getSlotHints" => {
+                        match a.call(method, params.clone()) {
+                            Ok(v) => Ok(v),
+                            Err(_) => b.call(method, params),
+                        }
+                    }
+                    "paranoid_getBlockHash" => {
+                        let h = params.get(0).and_then(|v| v.as_u64()).unwrap_or(0);
+                        let ha = rpc_get_block_hash(a, h)?;
+                        let hb = rpc_get_block_hash(b, h)?;
+                        if ha != hb {
+                            return Err(RpcError::Consensus(format!(
+                                "dual-RPC paranoid_getBlockHash disagreement at height {h} between {} and {}",
+                                a.host(),
+                                b.host()
+                            )));
+                        }
+                        Ok(ha.map(Value::String).unwrap_or(Value::Null))
+                    }
+                    "paranoid_getBlockHeader" => {
+                        let ra = a.call(method, params.clone())?;
+                        let rb = b.call(method, params)?;
+                        let ha = ra.get("hash").and_then(|x| x.as_str()).map(|s| s.to_ascii_lowercase());
+                        let hb = rb.get("hash").and_then(|x| x.as_str()).map(|s| s.to_ascii_lowercase());
+                        if ha != hb {
+                            return Err(RpcError::Consensus(format!(
+                                "dual-RPC paranoid_getBlockHeader hash disagreement between {} and {}",
+                                a.host(),
+                                b.host()
+                            )));
+                        }
+                        Ok(ra)
+                    }
+                    "paranoid_getObjectInstances" => {
+                        let opening_hex = params.get(0).and_then(|v| v.as_str()).unwrap_or("");
+                        dual_rpc_object_instances(a, a.host(), b, b.host(), opening_hex)
+                    }
+                    "paranoid_getEpochAnchor" => {
                         let ra = a.call(method, params.clone())?;
                         let rb = b.call(method, params)?;
                         if ra != rb {

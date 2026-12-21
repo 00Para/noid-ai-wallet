@@ -6,7 +6,7 @@
 //! - All output is clean JSON on stdout; human-readable error strings go to stderr with non-zero exit.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use noid_vault_core::{parse_noid_address, MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY};
@@ -15,28 +15,32 @@ use serde_json::{json, Value};
 use crate::backup::{pack_backup, restore_backup, verify_backup};
 use crate::bunker::{create_bunker, status_bunker, unlock_bunker, CreateBunkerRequest};
 use crate::contracts::{
-    cancel_subscription, create_escrow, create_subscription, pull_subscription, settle_escrow,
-    status_escrow, status_subscription, sync_subscription_successor, CreateEscrowRequest,
-    CreateSubRequest,
+    cancel_subscription_with_backup, create_escrow_with_backup, create_subscription_with_backup,
+    pull_subscription_with_backup, settle_escrow_with_backup, status_escrow, status_subscription,
+    sync_subscription_successor, CreateEscrowRequest, CreateSubRequest,
 };
 use crate::engine::{
-    create_vault, list_receipts, offline_vault_status, pay_from_vault_with_backup, recover_vault,
-    simulate_attack, sync_vault, CreateVaultRequest, PayRequest, DEFAULT_LOCK_TIMEOUT,
+    create_vault, list_receipts, offline_vault_status, pay_from_vault_with_backup,
+    recover_vault_with_options, simulate_attack, sync_vault, CreateVaultRequest, PayRequest,
+    DEFAULT_LOCK_TIMEOUT,
 };
 use crate::fs_hardening::{
     lock_vault_file, read_regular_file_bounded, read_secret_file_0600, read_stdin_bounded,
     system_now_unix, MAX_SECRET_FILE_BYTES,
 };
-use crate::policy::{append_audit_entry, AuditEntry, HostPolicy};
+use crate::policy::{
+    append_audit_entry, clear_freeze_marker, is_freeze_marker_active, write_freeze_marker,
+    AuditEntry, HostPolicy,
+};
 use crate::rpc::{
     validate_remote_pair, verify_dual_rpc_consensus, ExecHttpsJsonRpc, VaultRpcClient,
     DEFAULT_RPC_TIMEOUT,
 };
 use crate::secret::{KdfParams, Passphrase, WalletFile, WalletKey};
-use crate::store::{inspect_shard_pool, AgentVaultState};
+use crate::store::{inspect_shard_pool, repair_successor_log, AgentVaultState};
 
 pub const USAGE: &str = "\
-noid-vault-cli — Parano1d L1 consensus guardrail CLI (NOID AI Wallet v1.0)
+noid-vault-cli — Parano1d L1 consensus guardrail CLI (NOID AI Wallet v1.0.3)
 
 Commands:
   keygen         --role <spending|recovery|funding> --out <file> (--passphrase-file <file> | --passphrase-stdin)
@@ -52,17 +56,20 @@ Commands:
   pay            --vault <file> --to <addr> --amount-micronoid <u64> [--memo <text>]
                  --noid-rpc <url> [--noid-rpc <url2>] [--contract-file <file>]
                  [--wallet <file> (--passphrase-file <file> | --passphrase-stdin)]
-                 [--dry-run] [--human-approved] [--retry-pending] [--enforce-tripwire]
+                 [--backup-out <file> --backup-passphrase-file <file>]
+                 [--dry-run] [--human-approved] [--retry-pending] [--enforce-tripwire] [--allow-multi-utxo]
   receipts       --vault <file> [--limit <n>]
-  recover        --vault <file> --noid-rpc <url> [--noid-rpc <url2>]
-                 [--wallet <file> (--passphrase-file <file> | --passphrase-stdin)] [--dry-run]
+  recover        --vault <file> --noid-rpc <url> [--noid-rpc <url2>] [--root-address <addr>]
+                 [--wallet <file> (--passphrase-file <file> | --passphrase-stdin)]
+                 [--backup-out <file> --backup-passphrase-file <file>] [--dry-run]
+  repair-log     --vault <file>
   backup         --vault <file> --out <file> (--passphrase-file <file> | --passphrase-stdin)
   verify-backup  --backup <file> (--passphrase-file <file> | --passphrase-stdin)
   restore        --backup <file> --vault <file> (--passphrase-file <file> | --passphrase-stdin) [--overwrite]
   policy         <show|freeze|unfreeze|set> --vault <file> [options]
   bunker         <create|status|unlock> --bunker <file> [options]
-  escrow         <create|status|claim|refund> --escrow <file> [options]
-  sub            <create|status|pull|cancel|sync-successor> --sub <file> [options]
+  escrow         <create|status|claim|refund> --escrow <file> [--vault <file> --backup-out <file> --backup-passphrase-file <file>] [options]
+  sub            <create|status|pull|cancel|sync-successor> --sub <file> [--vault <file> --backup-out <file> --backup-passphrase-file <file>] [options]
   shards         --vault <file1> [--vault <file2> ...] [--tip <u64>]
   simulate-attack --vault <file> [--amount-micronoid <u64>] [--trigger-tripwire]
   smoke-remote   --noid-rpc <https1> --noid-rpc <https2> [--timeout-ms <ms>]
@@ -214,6 +221,7 @@ pub fn run_cli(args: &[String]) -> Result<Value, String> {
         "pay" => cmd_pay(&args[1..]),
         "receipts" => cmd_receipts(&args[1..]),
         "recover" => cmd_recover(&args[1..]),
+        "repair-log" => cmd_repair_log(&args[1..]),
         "backup" => cmd_backup(&args[1..]),
         "verify-backup" => cmd_verify_backup(&args[1..]),
         "restore" => cmd_restore(&args[1..]),
@@ -407,7 +415,15 @@ fn cmd_pay(args: &[String]) -> Result<Value, String> {
             "timeout-ms",
         ],
         &["noid-rpc"],
-        &["dry-run", "human-approved", "retry-pending", "enforce-tripwire", "passphrase-stdin", "fast-kdf"],
+        &[
+            "dry-run",
+            "human-approved",
+            "retry-pending",
+            "enforce-tripwire",
+            "allow-multi-utxo",
+            "passphrase-stdin",
+            "fast-kdf",
+        ],
     )?;
     let vault = PathBuf::from(req(&flags, "vault")?);
     let rpcs = load_rpc_urls(&flags)?;
@@ -441,6 +457,7 @@ fn cmd_pay(args: &[String]) -> Result<Value, String> {
         retry_pending,
         enforce_tripwire: has(&flags, "enforce-tripwire"),
         contract_file: opt(&flags, "contract-file").map(PathBuf::from),
+        allow_multi_utxo: has(&flags, "allow-multi-utxo"),
     };
 
     let wallet_and_pass = if !dry_run && !retry_pending {
@@ -484,9 +501,18 @@ fn cmd_receipts(args: &[String]) -> Result<Value, String> {
 fn cmd_recover(args: &[String]) -> Result<Value, String> {
     let flags = parse_flags(
         args,
-        &["vault", "wallet", "passphrase-file", "noid-rpc-file", "timeout-ms"],
+        &[
+            "vault",
+            "wallet",
+            "passphrase-file",
+            "noid-rpc-file",
+            "timeout-ms",
+            "root-address",
+            "backup-out",
+            "backup-passphrase-file",
+        ],
         &["noid-rpc"],
-        &["dry-run", "passphrase-stdin"],
+        &["dry-run", "passphrase-stdin", "fast-kdf"],
     )?;
     let vault = PathBuf::from(req(&flags, "vault")?);
     let rpcs = load_rpc_urls(&flags)?;
@@ -497,6 +523,7 @@ fn cmd_recover(args: &[String]) -> Result<Value, String> {
     client.preflight().map_err(|e| e.to_string())?;
 
     let dry_run = has(&flags, "dry-run");
+    let target_root = opt(&flags, "root-address");
     let wallet_and_pass = if !dry_run {
         let wpath = PathBuf::from(req(&flags, "wallet")?);
         let wf = WalletFile::load(&wpath)?;
@@ -506,10 +533,39 @@ fn cmd_recover(args: &[String]) -> Result<Value, String> {
         None
     };
 
-    let rep = match &wallet_and_pass {
-        Some((wf, pass)) => recover_vault(&vault, &client, Some((wf, pass)), false)?,
-        None => recover_vault(&vault, &client, None, true)?,
+    let kdf = select_kdf(&flags)?;
+    let backup_out = opt(&flags, "backup-out").map(PathBuf::from);
+    let backup_pass = if backup_out.is_some() {
+        let pf = req(&flags, "backup-passphrase-file")?;
+        let raw = read_secret_file_0600(&PathBuf::from(pf))?;
+        Some(Passphrase::new(raw.to_string())?)
+    } else {
+        None
     };
+    let auto_backup = match (&backup_out, &backup_pass) {
+        (Some(p), Some(pass)) => Some((p.as_path(), pass, kdf)),
+        _ => None,
+    };
+
+    let rep = match &wallet_and_pass {
+        Some((wf, pass)) => recover_vault_with_options(
+            &vault,
+            &client,
+            Some((wf, pass)),
+            false,
+            target_root,
+            auto_backup,
+        )?,
+        None => recover_vault_with_options(&vault, &client, None, true, target_root, None)?,
+    };
+    serde_json::to_value(rep).map_err(|e| e.to_string())
+}
+
+fn cmd_repair_log(args: &[String]) -> Result<Value, String> {
+    let flags = parse_flags(args, &["vault"], &[], &[])?;
+    let vault = PathBuf::from(req(&flags, "vault")?);
+    let _lock = lock_vault_file(&vault, DEFAULT_LOCK_TIMEOUT)?;
+    let rep = repair_successor_log(&vault)?;
     serde_json::to_value(rep).map_err(|e| e.to_string())
 }
 
@@ -529,6 +585,7 @@ fn cmd_backup(args: &[String]) -> Result<Value, String> {
     let sum = pack_backup(&vault, &out, &pass, kdf)?;
     let mut st = AgentVaultState::load(&vault)?;
     st.backup_seq = sum.seq;
+    st.last_backup_at_unix = Some(sum.made_at_unix);
     st.save(&vault)?;
     serde_json::to_value(sum).map_err(|e| e.to_string())
 }
@@ -569,12 +626,18 @@ fn cmd_policy(args: &[String]) -> Result<Value, String> {
             "max-single-pay-micronoid",
             "require-allowlist",
             "auto-freeze-on-violation",
+            "allow-multi-utxo",
         ],
         &["allow"],
         &["clear-allowlist", "clear-threshold", "clear-max-single-pay"],
     )?;
     let vault = PathBuf::from(req(&flags, "vault")?);
-    // C6: Serialize policy reads/writes with exclusive VaultLock so freeze cannot be lost!
+    // M-1: Write the lock-free freeze marker ATOMICALLY FIRST, before acquiring VaultLock,
+    // so any in-flight payment that is currently proving aborts immediately before broadcast!
+    if sub == "freeze" {
+        write_freeze_marker(&vault)?;
+    }
+    // Serialize policy reads/writes with exclusive VaultLock so freeze cannot be lost!
     let _lock = if sub != "show" {
         Some(lock_vault_file(&vault, DEFAULT_LOCK_TIMEOUT)?)
     } else {
@@ -584,7 +647,12 @@ fn cmd_policy(args: &[String]) -> Result<Value, String> {
     let mut pol = HostPolicy::load_or_default(&vault)?;
 
     match sub.as_str() {
-        "show" => return serde_json::to_value(pol).map_err(|e| e.to_string()),
+        "show" => {
+            if is_freeze_marker_active(&vault) {
+                pol.frozen = true;
+            }
+            return serde_json::to_value(pol).map_err(|e| e.to_string());
+        }
         "freeze" => {
             pol.frozen = true;
             pol.save(&vault)?;
@@ -608,6 +676,7 @@ fn cmd_policy(args: &[String]) -> Result<Value, String> {
             pol.last_tripwire_reason = None;
             pol.last_tripwire_at_unix = None;
             pol.save(&vault)?;
+            clear_freeze_marker(&vault)?;
             let _ = append_audit_entry(
                 &vault,
                 AuditEntry {
@@ -645,6 +714,13 @@ fn cmd_policy(args: &[String]) -> Result<Value, String> {
                     "true" => true,
                     "false" => false,
                     _ => return Err("--auto-freeze-on-violation expects true or false".into()),
+                };
+            }
+            if let Some(amu) = opt(&flags, "allow-multi-utxo") {
+                pol.allow_multi_utxo = match amu {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("--allow-multi-utxo expects true or false".into()),
                 };
             }
             if has(&flags, "clear-threshold") {
@@ -763,6 +839,48 @@ fn cmd_bunker(args: &[String]) -> Result<Value, String> {
     }
 }
 
+fn infer_vault_path_for_contract(contract_path: &Path) -> Option<PathBuf> {
+    // Standard layout: <base>/contracts/<vault_id>/<contract>.{escrow,sub}.json
+    // Vault lives at either <base>/vaults/<vault_id>.vault.json or <base>/<vault_id>.vault.json.
+    let vault_dir = contract_path.parent()?;
+    let vault_id = vault_dir.file_name()?.to_str()?;
+    let contracts_dir = vault_dir.parent()?;
+    if contracts_dir.file_name()?.to_str()? != "contracts" {
+        return None;
+    }
+    let base = contracts_dir.parent()?;
+    let cand1 = base.join("vaults").join(format!("{vault_id}.vault.json"));
+    if cand1.is_file() {
+        return Some(cand1);
+    }
+    let cand2 = base.join(format!("{vault_id}.vault.json"));
+    if cand2.is_file() {
+        return Some(cand2);
+    }
+    None
+}
+
+fn load_contract_backup_args(
+    flags: &HashMap<String, Vec<String>>,
+    contract_path: &Path,
+) -> Result<Option<(PathBuf, PathBuf, Passphrase, KdfParams)>, String> {
+    let Some(out_str) = opt(flags, "backup-out") else {
+        return Ok(None);
+    };
+    let pf = req(flags, "backup-passphrase-file")?;
+    let raw = read_secret_file_0600(&PathBuf::from(pf))?;
+    let pass = Passphrase::new(raw.to_string())?;
+    let kdf = select_kdf(flags)?;
+    let vault_path = match opt(flags, "vault") {
+        Some(v) => PathBuf::from(v),
+        None => infer_vault_path_for_contract(contract_path).ok_or_else(|| {
+            "pass --vault <file> alongside --backup-out when contract is outside standard contracts/<vault_id>/ directory"
+                .to_string()
+        })?,
+    };
+    Ok(Some((vault_path, PathBuf::from(out_str), pass, kdf)))
+}
+
 fn cmd_escrow(args: &[String]) -> Result<Value, String> {
     let Some(sub) = args.first() else {
         return Err("escrow requires subcommand: create | status | claim | refund".to_string());
@@ -779,21 +897,31 @@ fn cmd_escrow(args: &[String]) -> Result<Value, String> {
                     "payee-address",
                     "expiry-height",
                     "max-fee-micronoid",
+                    "vault",
+                    "backup-out",
+                    "backup-passphrase-file",
                 ],
                 &[],
-                &["allow-low-occupancy-fee"],
+                &["allow-low-occupancy-fee", "fast-kdf"],
             )?;
-            let rep = create_escrow(&CreateEscrowRequest {
-                escrow_path: PathBuf::from(req(&flags, "escrow")?),
-                escrow_id: req(&flags, "escrow-id")?.to_string(),
-                memo: opt(&flags, "memo").unwrap_or("").to_string(),
-                payer_address: req(&flags, "payer-address")?.to_string(),
-                payee_address: req(&flags, "payee-address")?.to_string(),
-                expiry_height: req_u64(&flags, "expiry-height")?,
-                max_fee_micronoid: parse_u64(&flags, "max-fee-micronoid")?
-                    .unwrap_or(MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY),
-                allow_low_occupancy_fee: has(&flags, "allow-low-occupancy-fee"),
-            })?;
+            let escrow_path = PathBuf::from(req(&flags, "escrow")?);
+            let backup_cfg = load_contract_backup_args(&flags, &escrow_path)?;
+            let rep = create_escrow_with_backup(
+                &CreateEscrowRequest {
+                    escrow_path,
+                    escrow_id: req(&flags, "escrow-id")?.to_string(),
+                    memo: opt(&flags, "memo").unwrap_or("").to_string(),
+                    payer_address: req(&flags, "payer-address")?.to_string(),
+                    payee_address: req(&flags, "payee-address")?.to_string(),
+                    expiry_height: req_u64(&flags, "expiry-height")?,
+                    max_fee_micronoid: parse_u64(&flags, "max-fee-micronoid")?
+                        .unwrap_or(MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY),
+                    allow_low_occupancy_fee: has(&flags, "allow-low-occupancy-fee"),
+                },
+                backup_cfg
+                    .as_ref()
+                    .map(|(v, o, p, k)| (v.as_path(), o.as_path(), p, *k)),
+            )?;
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
         "status" => {
@@ -818,9 +946,18 @@ fn cmd_escrow(args: &[String]) -> Result<Value, String> {
         "claim" | "refund" => {
             let flags = parse_flags(
                 &args[1..],
-                &["escrow", "wallet", "passphrase-file", "noid-rpc-file", "timeout-ms"],
+                &[
+                    "escrow",
+                    "wallet",
+                    "passphrase-file",
+                    "noid-rpc-file",
+                    "timeout-ms",
+                    "vault",
+                    "backup-out",
+                    "backup-passphrase-file",
+                ],
                 &["noid-rpc"],
-                &["dry-run", "passphrase-stdin"],
+                &["dry-run", "passphrase-stdin", "fast-kdf"],
             )?;
             let escrow = PathBuf::from(req(&flags, "escrow")?);
             let rpcs = load_rpc_urls(&flags)?;
@@ -830,6 +967,11 @@ fn cmd_escrow(args: &[String]) -> Result<Value, String> {
             let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
             client.preflight().map_err(|e| e.to_string())?;
             let dry_run = has(&flags, "dry-run");
+            let backup_cfg = if !dry_run {
+                load_contract_backup_args(&flags, &escrow)?
+            } else {
+                None
+            };
             let wallet_and_pass = if !dry_run {
                 let wpath = PathBuf::from(req(&flags, "wallet")?);
                 let wf = WalletFile::load(&wpath)?;
@@ -839,8 +981,17 @@ fn cmd_escrow(args: &[String]) -> Result<Value, String> {
                 None
             };
             let rep = match &wallet_and_pass {
-                Some((wf, pass)) => settle_escrow(&escrow, &client, sub, Some((wf, pass)), false)?,
-                None => settle_escrow(&escrow, &client, sub, None, true)?,
+                Some((wf, pass)) => settle_escrow_with_backup(
+                    &escrow,
+                    &client,
+                    sub,
+                    Some((wf, pass)),
+                    false,
+                    backup_cfg
+                        .as_ref()
+                        .map(|(v, o, p, k)| (v.as_path(), o.as_path(), p, *k)),
+                )?,
+                None => settle_escrow_with_backup(&escrow, &client, sub, None, true, None)?,
             };
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
@@ -867,24 +1018,34 @@ fn cmd_sub(args: &[String]) -> Result<Value, String> {
                     "payment-micronoid",
                     "recover-at",
                     "max-fee-micronoid",
+                    "vault",
+                    "backup-out",
+                    "backup-passphrase-file",
                 ],
                 &[],
-                &["allow-low-occupancy-fee"],
+                &["allow-low-occupancy-fee", "fast-kdf"],
             )?;
-            let rep = create_subscription(&CreateSubRequest {
-                sub_path: PathBuf::from(req(&flags, "sub")?),
-                sub_id: req(&flags, "sub-id")?.to_string(),
-                label: opt(&flags, "label").unwrap_or("AI Subscription").to_string(),
-                payer_address: req(&flags, "payer-address")?.to_string(),
-                provider_address: req(&flags, "provider-address")?.to_string(),
-                first_due_height: req_u64(&flags, "first-due-height")?,
-                period_blocks: req_u64(&flags, "period-blocks")?,
-                payment_micronoid: req_u64(&flags, "payment-micronoid")?,
-                recover_at: req_u64(&flags, "recover-at")?,
-                max_fee_micronoid: parse_u64(&flags, "max-fee-micronoid")?
-                    .unwrap_or(MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY),
-                allow_low_occupancy_fee: has(&flags, "allow-low-occupancy-fee"),
-            })?;
+            let sub_path = PathBuf::from(req(&flags, "sub")?);
+            let backup_cfg = load_contract_backup_args(&flags, &sub_path)?;
+            let rep = create_subscription_with_backup(
+                &CreateSubRequest {
+                    sub_path,
+                    sub_id: req(&flags, "sub-id")?.to_string(),
+                    label: opt(&flags, "label").unwrap_or("AI Subscription").to_string(),
+                    payer_address: req(&flags, "payer-address")?.to_string(),
+                    provider_address: req(&flags, "provider-address")?.to_string(),
+                    first_due_height: req_u64(&flags, "first-due-height")?,
+                    period_blocks: req_u64(&flags, "period-blocks")?,
+                    payment_micronoid: req_u64(&flags, "payment-micronoid")?,
+                    recover_at: req_u64(&flags, "recover-at")?,
+                    max_fee_micronoid: parse_u64(&flags, "max-fee-micronoid")?
+                        .unwrap_or(MIN_CONTINUING_PAYMENT_FEE_MAX_OCCUPANCY),
+                    allow_low_occupancy_fee: has(&flags, "allow-low-occupancy-fee"),
+                },
+                backup_cfg
+                    .as_ref()
+                    .map(|(v, o, p, k)| (v.as_path(), o.as_path(), p, *k)),
+            )?;
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
         "status" => {
@@ -911,9 +1072,18 @@ fn cmd_sub(args: &[String]) -> Result<Value, String> {
         "pull" => {
             let flags = parse_flags(
                 &args[1..],
-                &["sub", "wallet", "passphrase-file", "noid-rpc-file", "timeout-ms"],
+                &[
+                    "sub",
+                    "wallet",
+                    "passphrase-file",
+                    "noid-rpc-file",
+                    "timeout-ms",
+                    "vault",
+                    "backup-out",
+                    "backup-passphrase-file",
+                ],
                 &["noid-rpc"],
-                &["passphrase-stdin"],
+                &["passphrase-stdin", "fast-kdf"],
             )?;
             let sub_path = PathBuf::from(req(&flags, "sub")?);
             let rpcs = load_rpc_urls(&flags)?;
@@ -922,18 +1092,35 @@ fn cmd_sub(args: &[String]) -> Result<Value, String> {
                 .unwrap_or(DEFAULT_RPC_TIMEOUT);
             let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
             client.preflight().map_err(|e| e.to_string())?;
+            let backup_cfg = load_contract_backup_args(&flags, &sub_path)?;
             let wpath = PathBuf::from(req(&flags, "wallet")?);
             let wf = WalletFile::load(&wpath)?;
             let pass = read_passphrase(&flags, "passphrase-file", "passphrase-stdin")?;
-            let rep = pull_subscription(&sub_path, &client, (&wf, &pass))?;
+            let rep = pull_subscription_with_backup(
+                &sub_path,
+                &client,
+                (&wf, &pass),
+                backup_cfg
+                    .as_ref()
+                    .map(|(v, o, p, k)| (v.as_path(), o.as_path(), p, *k)),
+            )?;
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
         "cancel" => {
             let flags = parse_flags(
                 &args[1..],
-                &["sub", "wallet", "passphrase-file", "noid-rpc-file", "timeout-ms"],
+                &[
+                    "sub",
+                    "wallet",
+                    "passphrase-file",
+                    "noid-rpc-file",
+                    "timeout-ms",
+                    "vault",
+                    "backup-out",
+                    "backup-passphrase-file",
+                ],
                 &["noid-rpc"],
-                &["dry-run", "passphrase-stdin"],
+                &["dry-run", "passphrase-stdin", "fast-kdf"],
             )?;
             let sub_path = PathBuf::from(req(&flags, "sub")?);
             let rpcs = load_rpc_urls(&flags)?;
@@ -943,6 +1130,11 @@ fn cmd_sub(args: &[String]) -> Result<Value, String> {
             let client = VaultRpcClient::from_urls(&rpcs, timeout).map_err(|e| e.to_string())?;
             client.preflight().map_err(|e| e.to_string())?;
             let dry_run = has(&flags, "dry-run");
+            let backup_cfg = if !dry_run {
+                load_contract_backup_args(&flags, &sub_path)?
+            } else {
+                None
+            };
             let wallet_and_pass = if !dry_run {
                 let wpath = PathBuf::from(req(&flags, "wallet")?);
                 let wf = WalletFile::load(&wpath)?;
@@ -952,8 +1144,16 @@ fn cmd_sub(args: &[String]) -> Result<Value, String> {
                 None
             };
             let rep = match &wallet_and_pass {
-                Some((wf, pass)) => cancel_subscription(&sub_path, &client, Some((wf, pass)), false)?,
-                None => cancel_subscription(&sub_path, &client, None, true)?,
+                Some((wf, pass)) => cancel_subscription_with_backup(
+                    &sub_path,
+                    &client,
+                    Some((wf, pass)),
+                    false,
+                    backup_cfg
+                        .as_ref()
+                        .map(|(v, o, p, k)| (v.as_path(), o.as_path(), p, *k)),
+                )?,
+                None => cancel_subscription_with_backup(&sub_path, &client, None, true, None)?,
             };
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }

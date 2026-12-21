@@ -66,6 +66,7 @@ const {
   saveAlertsConfig,
   redactAlertsConfig,
   createAlertClient,
+  touchTelegramPollerHeartbeat,
 } = requireMcpLib("alerts");
 const { buildMinimalCliEnv } = requireMcpLib("cli-env");
 const { sha256File } = requireMcpLib("cli-resolver");
@@ -171,10 +172,41 @@ function createDesktopBridge({
     return id;
   }
 
+  function sanitizeSeqMap(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const k of Object.keys(raw)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(k)) continue;
+      const v = Number(raw[k]);
+      if (Number.isInteger(v) && v >= 0) out[k] = v;
+    }
+    return out;
+  }
+
+  function sanitizeIsoMap(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const k of Object.keys(raw)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(k)) continue;
+      if (typeof raw[k] === "string" && raw[k].length > 0 && raw[k].length <= 64) {
+        out[k] = raw[k];
+      }
+    }
+    return out;
+  }
+
   function loadSettings() {
     initDirs();
     if (!fs.existsSync(settingsPath)) {
-      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null };
+      return {
+        rpcUrls: ["http://127.0.0.1:9601"],
+        activeVaultId: null,
+        autoShardPoolIds: [],
+        lastExportedBackupSeqByVault: {},
+        lastExportedAtByVault: {},
+      };
     }
     try {
       const s = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
@@ -184,15 +216,26 @@ function createDesktopBridge({
           typeof s.activeVaultId === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(s.activeVaultId)
             ? s.activeVaultId
             : null,
+        autoShardPoolIds: Array.isArray(s.autoShardPoolIds)
+          ? Array.from(new Set(s.autoShardPoolIds.filter((id) => typeof id === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id))))
+          : [],
+        lastExportedBackupSeqByVault: sanitizeSeqMap(s.lastExportedBackupSeqByVault),
+        lastExportedAtByVault: sanitizeIsoMap(s.lastExportedAtByVault),
       };
     } catch {
-      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null };
+      return {
+        rpcUrls: ["http://127.0.0.1:9601"],
+        activeVaultId: null,
+        autoShardPoolIds: [],
+        lastExportedBackupSeqByVault: {},
+        lastExportedAtByVault: {},
+      };
     }
   }
 
   function saveSettings(rawNext) {
     initDirs();
-    // M7: Strictly allowlist `{ rpcUrls, activeVaultId }` — never persist arbitrary renderer fields.
+    // M7: Strictly allowlist persisted settings fields — never persist arbitrary renderer fields.
     const rpcUrls = Array.isArray(rawNext && rawNext.rpcUrls)
       ? rawNext.rpcUrls.map((u) => String(u).trim()).filter(Boolean)
       : [];
@@ -204,7 +247,46 @@ function createDesktopBridge({
     if (rawNext && rawNext.activeVaultId !== null && rawNext.activeVaultId !== undefined && rawNext.activeVaultId !== "") {
       activeVaultId = validateVaultId(String(rawNext.activeVaultId));
     }
-    const clean = { rpcUrls, activeVaultId };
+    let prev = null;
+    if (fs.existsSync(settingsPath)) {
+      try {
+        prev = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+      } catch {
+        prev = null;
+      }
+    }
+    let autoShardPoolIds = [];
+    if (rawNext && rawNext.autoShardPoolIds !== undefined) {
+      if (Array.isArray(rawNext.autoShardPoolIds)) {
+        autoShardPoolIds = Array.from(
+          new Set(
+            rawNext.autoShardPoolIds
+              .map((id) => String(id).trim())
+              .filter(Boolean)
+              .map((id) => validateVaultId(id))
+          )
+        );
+      }
+    } else if (prev && Array.isArray(prev.autoShardPoolIds)) {
+      autoShardPoolIds = Array.from(
+        new Set(prev.autoShardPoolIds.filter((id) => typeof id === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)))
+      );
+    }
+    const lastExportedBackupSeqByVault =
+      rawNext && rawNext.lastExportedBackupSeqByVault !== undefined
+        ? sanitizeSeqMap(rawNext.lastExportedBackupSeqByVault)
+        : sanitizeSeqMap(prev && prev.lastExportedBackupSeqByVault);
+    const lastExportedAtByVault =
+      rawNext && rawNext.lastExportedAtByVault !== undefined
+        ? sanitizeIsoMap(rawNext.lastExportedAtByVault)
+        : sanitizeIsoMap(prev && prev.lastExportedAtByVault);
+    const clean = {
+      rpcUrls,
+      activeVaultId,
+      autoShardPoolIds,
+      lastExportedBackupSeqByVault,
+      lastExportedAtByVault,
+    };
     writeAtomic0600(settingsPath, JSON.stringify(clean, null, 2));
     // H1: Store RPC endpoints in a dedicated 0600 file so API keys never appear on CLI argv.
     writeAtomic0600(rpcFilePath, JSON.stringify(rpcUrls, null, 2));
@@ -240,6 +322,66 @@ function createDesktopBridge({
   function autoBackupPassFileFor(vaultId) {
     validateVaultId(vaultId);
     return path.join(backupsDir, `${vaultId}.auto-backup.pass`);
+  }
+
+  function freezeMarkerFile(vaultId) {
+    return `${vaultFile(vaultId)}.freeze`;
+  }
+
+  function writeFreezeMarker(vaultId) {
+    const marker = freezeMarkerFile(vaultId);
+    writeAtomic0600(
+      marker,
+      JSON.stringify({ frozen: true, vault_id: vaultId, requested_at: new Date().toISOString() })
+    );
+    return marker;
+  }
+
+  function removeFreezeMarker(vaultId) {
+    const marker = freezeMarkerFile(vaultId);
+    try {
+      fs.unlinkSync(marker);
+    } catch (e) {
+      if (e && e.code !== "ENOENT") throw e;
+    }
+  }
+
+  function mandatoryBackupArgs(vaultId) {
+    const autoBakPass = autoBackupPassFileFor(vaultId);
+    if (fs.existsSync(autoBakPass)) {
+      return ["--backup-out", backupFile(vaultId), "--backup-passphrase-file", autoBakPass];
+    }
+    return [];
+  }
+
+  function wipeHotPassFileAt(hp) {
+    try {
+      const lst = fs.lstatSync(hp);
+      if (!lst.isFile() && !lst.isSymbolicLink()) return false;
+      if (lst.isFile() && !lst.isSymbolicLink()) {
+        const fd = fs.openSync(hp, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0));
+        try {
+          const st = fs.fstatSync(fd);
+          if (st.isFile()) {
+            const zeros = Buffer.alloc(Math.max(st.size, 64), 0);
+            fs.writeSync(fd, zeros, 0, zeros.length, 0);
+            fs.fsyncSync(fd);
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      fs.unlinkSync(hp);
+      return true;
+    } catch (e) {
+      if (e && e.code === "ENOENT") return false;
+      try {
+        fs.unlinkSync(hp);
+        return true;
+      } catch {
+        return false;
+      }
+    }
   }
 
   function bunkerFile(bunkerId) {
@@ -325,6 +467,7 @@ function createDesktopBridge({
       rpcUrls: settings.rpcUrls || [],
       rpcFile: settings.rpcUrls && settings.rpcUrls.length > 0 ? rpcFilePath : null,
       backupPath: backupFile(active),
+      backupOut: backupFile(active),
       backupPassphraseFile: fs.existsSync(autoBakPassPath) ? autoBakPassPath : null,
       contractsDir,
       alertsConfigPath,
@@ -351,10 +494,16 @@ function createDesktopBridge({
     );
     const label = String(req.label || "AI Agent Vault").trim().slice(0, 64);
 
-    // Support both new split fields (backupPassphrase / recoveryPassphrase) and backwards-compat passphrase
-    // ONLY when an external cold recoveryKey is provided (never allow hot/cold passphrase sharing!).
-    const backupPassphrase = String(req.backupPassphrase || req.passphrase || "");
-    if (backupPassphrase.length < 8) {
+    // M-10: Use a dedicated random 256-bit passphrase for on-disk automatic .no1dbackup refreshes
+    // so a human-typed backup passphrase (which may be reused elsewhere) is NEVER saved on disk.
+    // Callers using the default dedicated auto-backup key mode do not need to supply backupPassphrase.
+    const useDedicatedAutoKey = req.enableAutoBackupRefresh !== false;
+    const rawBackupPass = req.backupPassphrase != null ? req.backupPassphrase : req.passphrase;
+    const backupPassphrase = rawBackupPass != null ? String(rawBackupPass) : "";
+    if (!useDedicatedAutoKey && backupPassphrase.length < 8) {
+      throw new Error("Backup passphrase must be at least 8 characters to protect your encrypted .no1dbackup archive");
+    }
+    if (backupPassphrase.length > 0 && backupPassphrase.length < 8) {
       throw new Error("Backup passphrase must be at least 8 characters to protect your encrypted .no1dbackup archive");
     }
 
@@ -366,7 +515,7 @@ function createDesktopBridge({
           "A separate Cold Recovery Passphrase (8+ chars, never stored on disk) is required when generating a local Cold Recovery Wallet — or paste an external cold address."
         );
       }
-      if (recoveryPassphrase === backupPassphrase) {
+      if (backupPassphrase.length > 0 && recoveryPassphrase === backupPassphrase) {
         throw new Error(
           "Cold Recovery Passphrase must be different from your Backup Passphrase to preserve strict hot/cold separation."
         );
@@ -392,6 +541,25 @@ function createDesktopBridge({
     }
     if (recoverAt <= startHeight || recoverAt - startHeight > MAX_RECOVERY_SPAN_BLOCKS) {
       throw new Error(`Cold recovery height must be 1 to ${MAX_RECOVERY_SPAN_BLOCKS} blocks after start height`);
+    }
+
+    // Refuse creating an already-expired vault whenever a live tip is known (from caller or RPC probe).
+    let liveTip = 0;
+    const reqTip = Number(req.currentTip);
+    if (Number.isInteger(reqTip) && reqTip > 0 && reqTip <= maxTip) {
+      liveTip = reqTip;
+    }
+    const settingsForTip = loadSettings();
+    if (settingsForTip.rpcUrls && settingsForTip.rpcUrls.length > 0) {
+      const probe = await probeNodeTip(settingsForTip.rpcUrls);
+      if (probe && probe.nodeOnline && Number.isInteger(probe.nodeTip) && probe.nodeTip > liveTip) {
+        liveTip = probe.nodeTip;
+      }
+    }
+    if (liveTip > 0 && recoverAt <= liveTip) {
+      throw new Error(
+        `Recovery height (${recoverAt}) must be strictly greater than current block height (${liveTip}); refusing to create an already-expired vault.`
+      );
     }
 
     const kdfFlag = fastKdfForTests ? ["--fast-kdf"] : [];
@@ -460,7 +628,13 @@ function createDesktopBridge({
         createArgs.push("--payout-recipient", req.payoutRecipient.trim());
       }
 
-      const created = await runCli(cliPath, createArgs, { stdinText: `${backupPassphrase}\n` });
+      // M-10: Dedicated random 256-bit passphrase for on-disk automatic .no1dbackup refreshes.
+      const onDiskAutoPass = useDedicatedAutoKey
+        ? crypto.randomBytes(32).toString("hex")
+        : null;
+      const initialBackupPass = onDiskAutoPass || backupPassphrase;
+
+      const created = await runCli(cliPath, createArgs, { stdinText: `${initialBackupPass}\n` });
       createdFiles.push(vPath, bPath);
 
       // Save ONLY the L1-capped hot session key (NEVER the cold recovery passphrase!).
@@ -468,10 +642,9 @@ function createDesktopBridge({
         writeAtomic0600(hotPassPath, `${hotSessionPass}\n`);
         createdFiles.push(hotPassPath);
       }
-      // Save backup passphrase strictly in backups/ for automatic post-spend .no1dbackup refreshes
-      // (contains ONLY public openings/receipts, NEVER cold private keys — solves 42-block pruning automatically!).
-      if (req.enableAutoBackupRefresh !== false) {
-        writeAtomic0600(autoBakPassPath, `${backupPassphrase}\n`);
+      // Save dedicated random auto-backup key strictly in backups/ (0600) for mandatory pre-broadcast refreshes.
+      if (useDedicatedAutoKey && onDiskAutoPass) {
+        writeAtomic0600(autoBakPassPath, `${onDiskAutoPass}\n`);
         createdFiles.push(autoBakPassPath);
       }
 
@@ -489,6 +662,7 @@ function createDesktopBridge({
         openingSha256: created.opening_sha256,
         backupPath: bPath,
         backupVerified: Boolean(created.backup && created.backup.ok),
+        autoBackupUsesDedicatedKey: useDedicatedAutoKey,
         sanity: created.sanity,
       };
     } catch (err) {
@@ -671,6 +845,44 @@ function createDesktopBridge({
         }
       : null;
 
+    const bPath = backupFile(activeId);
+    let backupExists = false;
+    let lastBackupAt = null;
+    let backupHealthy = false;
+    try {
+      const bst = fs.statSync(bPath);
+      backupExists = bst.isFile();
+      if (backupExists) {
+        lastBackupAt = bst.mtime.toISOString();
+        backupHealthy = bst.size > 0;
+      }
+    } catch {
+      backupExists = false;
+    }
+    const currentBackupSeq = Number(status.backup_seq || 0);
+    const lastExportedSeq = Number(
+      (settings.lastExportedBackupSeqByVault && settings.lastExportedBackupSeqByVault[activeId]) || 0
+    );
+    const lastExportedAt =
+      (settings.lastExportedAtByVault && settings.lastExportedAtByVault[activeId]) || null;
+    const offDeviceBackupCurrent = currentBackupSeq > 0 && lastExportedSeq >= currentBackupSeq;
+    const freezeMarkerActive = fs.existsSync(freezeMarkerFile(activeId));
+    const finalityTarget = Number(status.finality_depth || 18);
+    const pendingConfirmations = pendingTxFormatted ? Number(pendingTxFormatted.confirmations || 0) : 0;
+    const strandedPastBalanceNoid =
+      status.stranded_past_balance_micronoid != null
+        ? formatMicroToNoid(status.stranded_past_balance_micronoid)
+        : "0";
+    const strandedRoots = Array.isArray(status.stranded_roots) ? status.stranded_roots : [];
+    const maxPeriodRiskNoid =
+      status.period_budget_micronoid != null ? formatMicroToNoid(status.period_budget_micronoid) : null;
+    const nextResetHeight = Number(status.next_reset_height ?? 0);
+    const recoverAtHeight = Number(status.recover_at ?? 0);
+    const singleWindowBudget =
+      nextResetHeight > 0 && recoverAtHeight > 0
+        ? nextResetHeight >= recoverAtHeight
+        : Boolean(status.single_window_budget);
+
     return {
       hasVault: true,
       activeVaultId: activeId,
@@ -680,6 +892,11 @@ function createDesktopBridge({
       settings,
       status: {
         ...status,
+        frozen: Boolean(status.frozen || freezeMarkerActive),
+        freeze_marker_active: freezeMarkerActive,
+        finality_target: finalityTarget,
+        stranded_past_balance_noid: strandedPastBalanceNoid,
+        stranded_roots: strandedRoots,
         policy: status.policy
           ? {
               ...status.policy,
@@ -714,8 +931,20 @@ function createDesktopBridge({
       mcpSnippets: snippets,
       hotSessionArmed: fs.existsSync(hotPassFileFor(activeId)),
       hasLocalRecoveryWallet: fs.existsSync(recoveryWalletFile(activeId)),
-      backupExists: fs.existsSync(backupFile(activeId)),
-      backupPath: backupFile(activeId),
+      backupExists,
+      backupPath: bPath,
+      lastBackupAt,
+      backupHealthy,
+      offDeviceBackupCurrent,
+      lastExportedAt,
+      backupPassphraseConfigured: fs.existsSync(autoBackupPassFileFor(activeId)),
+      strandedPastBalanceNoid,
+      strandedRoots,
+      pendingConfirmations,
+      finalityTarget,
+      maxPeriodRiskNoid,
+      singleWindowBudget,
+      freezeMarkerActive,
       shardPool: shardPool
         ? {
             ...shardPool,
@@ -821,27 +1050,35 @@ function createDesktopBridge({
     const safeId = validateVaultId(vaultId);
     const settings = loadSettings();
     const hasRpc = settings.rpcUrls && settings.rpcUrls.length > 0;
-    const rpcArgs = hasRpc ? ["--noid-rpc-file", ensureRpcFile(settings)] : [];
+    if (!hasRpc) {
+      throw new Error("Node offline: configure a Parano1d RPC endpoint and sync a live block height before creating an escrow.");
+    }
+    const rpcArgs = ["--noid-rpc-file", ensureRpcFile(settings)];
     let st;
     try {
-      st = hasRpc
-        ? await runCli(cliPath, ["status", "--vault", vaultFile(safeId), ...rpcArgs])
-        : await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
-    } catch {
-      st = await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
+      st = await runCli(cliPath, ["status", "--vault", vaultFile(safeId), ...rpcArgs]);
+    } catch (e) {
+      throw new Error(`Node offline: cannot query live block height before creating an escrow (${e.message || e}).`);
     }
     const blocks = Number(expiryBlocks);
     if (!Number.isInteger(blocks) || blocks < 20 || blocks > 259_200) {
       throw new Error("Expiry blocks must be between 20 and 259200");
     }
-    const tip = Number(st.current_tip || st.start_height || 300_000);
+    const tip = Number(st && st.current_tip);
+    if (!Number.isInteger(tip) || tip <= 279_370) {
+      throw new Error("Node offline: a fresh live synced block height is required before creating an escrow.");
+    }
     const expiryHeight = tip + blocks;
     if (!Number.isSafeInteger(expiryHeight) || expiryHeight <= 279_370) {
       throw new Error("Invalid escrow expiry height");
     }
     const escrowId = `esc-${crypto.randomBytes(8).toString("hex")}`;
     const fp = path.join(contractsDirFor(safeId), `${escrowId}.escrow.json`);
-    return runCli(cliPath, [
+    const autoBakPass = autoBackupPassFileFor(safeId);
+    const backupFlags = fs.existsSync(autoBakPass)
+      ? ["--vault", vaultFile(safeId), "--backup-out", backupFile(safeId), "--backup-passphrase-file", autoBakPass]
+      : ["--vault", vaultFile(safeId)];
+    const created = await runCli(cliPath, [
       "escrow",
       "create",
       "--escrow",
@@ -857,7 +1094,9 @@ function createDesktopBridge({
       String(payeeAddress || "").trim(),
       "--expiry-height",
       String(expiryHeight),
+      ...backupFlags,
     ]);
+    return created;
   }
 
   async function createSubscriptionContract({ vaultId, providerAddress, paymentNoid, periodBlocks = 2880, periods = 4, label = "AI Subscription" }) {
@@ -865,14 +1104,15 @@ function createDesktopBridge({
     const safeId = validateVaultId(vaultId);
     const settings = loadSettings();
     const hasRpc = settings.rpcUrls && settings.rpcUrls.length > 0;
-    const rpcArgs = hasRpc ? ["--noid-rpc-file", ensureRpcFile(settings)] : [];
+    if (!hasRpc) {
+      throw new Error("Node offline: configure a Parano1d RPC endpoint and sync a live block height before creating a subscription.");
+    }
+    const rpcArgs = ["--noid-rpc-file", ensureRpcFile(settings)];
     let st;
     try {
-      st = hasRpc
-        ? await runCli(cliPath, ["status", "--vault", vaultFile(safeId), ...rpcArgs])
-        : await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
-    } catch {
-      st = await runCli(cliPath, ["status", "--vault", vaultFile(safeId)]);
+      st = await runCli(cliPath, ["status", "--vault", vaultFile(safeId), ...rpcArgs]);
+    } catch (e) {
+      throw new Error(`Node offline: cannot query live block height before creating a subscription (${e.message || e}).`);
     }
     const pBlocks = Number(periodBlocks);
     const pCount = Number(periods);
@@ -887,7 +1127,10 @@ function createDesktopBridge({
       throw new Error("Invalid subscription period (18..259200 blocks) or cycle count (1..52)");
     }
     const payMicro = parseNoidToMicro(paymentNoid);
-    const tip = Number(st.current_tip || st.start_height || 300_000);
+    const tip = Number(st && st.current_tip);
+    if (!Number.isInteger(tip) || tip <= 279_370) {
+      throw new Error("Node offline: a fresh live synced block height is required before creating a subscription.");
+    }
     const firstDue = tip + 20;
     const recoverAt = firstDue + pBlocks * pCount + 18;
     if (!Number.isSafeInteger(recoverAt) || firstDue <= 279_370) {
@@ -895,7 +1138,11 @@ function createDesktopBridge({
     }
     const subId = `sub-${crypto.randomBytes(8).toString("hex")}`;
     const fp = path.join(contractsDirFor(safeId), `${subId}.sub.json`);
-    return runCli(cliPath, [
+    const autoBakPass = autoBackupPassFileFor(safeId);
+    const backupFlags = fs.existsSync(autoBakPass)
+      ? ["--vault", vaultFile(safeId), "--backup-out", backupFile(safeId), "--backup-passphrase-file", autoBakPass]
+      : ["--vault", vaultFile(safeId)];
+    const created = await runCli(cliPath, [
       "sub",
       "create",
       "--sub",
@@ -917,7 +1164,9 @@ function createDesktopBridge({
       payMicro,
       "--recover-at",
       String(recoverAt),
+      ...backupFlags,
     ]);
+    return created;
   }
 
   function saveAlerts(next) {
@@ -972,31 +1221,93 @@ function createDesktopBridge({
     return client.sendAlert({
       type: "test",
       vault_id: loadSettings().activeVaultId || "noid-ai-wallet",
-      detail: "Test alert from NOID AI Wallet v1.0 — Instant mobile alerts & 1-tap Freeze are connected.",
+      detail: "Test alert from NOID AI Wallet — Mobile alerts & remote Freeze are connected.",
     });
   }
 
+  async function freezeAllVaults() {
+    initDirs();
+    const ids = listVaultIds();
+    const frozenVaults = [];
+    const failedVaults = [];
+    const errors = [];
+    // M-1: Write lock-free freeze markers for ALL vaults FIRST so in-flight payments abort before broadcast.
+    for (const id of ids) {
+      try {
+        writeFreezeMarker(id);
+      } catch {
+        // continue freezing remaining vaults even if marker write fails
+      }
+    }
+    // Run CLI policy freeze on ALL vaults in parallel.
+    const results = await Promise.allSettled(
+      ids.map((id) => runCli(cliPath, ["policy", "freeze", "--vault", vaultFile(id)]))
+    );
+    results.forEach((r, idx) => {
+      const id = ids[idx];
+      if (r.status === "fulfilled") {
+        frozenVaults.push(id);
+      } else {
+        failedVaults.push(id);
+        errors.push({ vaultId: id, error: String((r.reason && r.reason.message) || r.reason || "freeze failed") });
+      }
+    });
+    return {
+      ok: errors.length === 0,
+      frozenVaults,
+      failedVaults,
+      errors,
+      totalCount: ids.length,
+    };
+  }
+
+  function markTelegramPollerActive() {
+    try {
+      return touchTelegramPollerHeartbeat(alertsConfigPath);
+    } catch {
+      return null;
+    }
+  }
+
   async function pollTelegramOnce() {
+    markTelegramPollerActive();
     const client = createAlertClient(alertsConfigPath);
     return client.pollTelegramCommands({
       onFreeze: async (targetVaultId) => {
         const ids = listVaultIds();
-        if (targetVaultId && ids.includes(targetVaultId)) {
-          await setFreeze(targetVaultId, true);
-          return;
-        }
-        // H-3: Bare /freeze or unset activeVaultId freezes EVERY shard so no active vault escapes.
-        for (const id of ids) {
+        if (targetVaultId) {
+          if (!ids.includes(targetVaultId)) {
+            return {
+              ok: false,
+              frozenVaults: [],
+              failedVaults: [targetVaultId],
+              errors: [{ vaultId: targetVaultId, error: "vault not found" }],
+              totalCount: 1,
+            };
+          }
           try {
-            await setFreeze(id, true);
-          } catch {
-            // continue freezing remaining shards
+            await setFreeze(targetVaultId, true);
+            return {
+              ok: true,
+              frozenVaults: [targetVaultId],
+              failedVaults: [],
+              errors: [],
+              totalCount: 1,
+            };
+          } catch (e) {
+            return {
+              ok: false,
+              frozenVaults: [],
+              failedVaults: [targetVaultId],
+              errors: [{ vaultId: targetVaultId, error: String((e && e.message) || e || "freeze failed") }],
+              totalCount: 1,
+            };
           }
         }
+        // H-3: Bare /freeze or unset activeVaultId freezes EVERY shard so no active vault escapes.
+        return freezeAllVaults();
       },
-      onPanic: async () => {
-        await triggerMasterPanic();
-      },
+      onPanic: async () => triggerMasterPanic(),
       onStatus: async () => {
         const dash = await getDashboardState();
         if (!dash.hasVault) return "No vault configured yet.";
@@ -1049,56 +1360,73 @@ function createDesktopBridge({
   }
 
   /**
-   * Master Panic Button (Instant 0-second Lockdown):
-   * - Freezes EVERY AI agent vault shard (`frozen: true`), resilient to per-shard errors (M-5)
-   * - Immediately wipes all `.hot.pass` files safely with O_NOFOLLOW (zero symlink following)
-   * - Emits mobile `master_panic` alert and leaves all `.vault.json`, `.no1dbackup`, and Cold Recovery Wallets 100% intact!
+   * Master Panic Button (Hot-Session Wipe & Freeze):
+   * 1. Immediately zero-wipes ALL `*.hot.pass` files in walletsDir FIRST (before any CLI freeze).
+   * 2. Immediately writes lock-free `<vaultPath>.freeze` markers for ALL vaults FIRST so in-flight
+   *    proving aborts before broadcast.
+   * 3. Runs CLI `policy freeze` on ALL vaults in parallel (`Promise.allSettled`) and reports exact
+   *    per-vault results and actual wiped session count.
    */
   async function triggerMasterPanic() {
     initDirs();
     const ids = listVaultIds();
-    const frozenVaults = [];
-    const errors = [];
-    for (const id of ids) {
-      try {
-        await runCli(cliPath, ["policy", "freeze", "--vault", vaultFile(id)]);
-        frozenVaults.push(id);
-      } catch (e) {
-        errors.push({ vaultId: id, error: String(e && e.message ? e.message : e) });
-      }
-      const hp = hotPassFileFor(id);
-      try {
-        const lst = fs.lstatSync(hp);
-        if (lst.isFile() && !lst.isSymbolicLink()) {
-          const fd = fs.openSync(hp, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0));
-          try {
-            const st = fs.fstatSync(fd);
-            if (st.isFile()) {
-              const zeros = Buffer.alloc(Math.max(st.size, 64), 0);
-              fs.writeSync(fd, zeros, 0, zeros.length, 0);
-              fs.fsyncSync(fd);
-            }
-          } finally {
-            fs.closeSync(fd);
-          }
+    const freezeMarkersWritten = [];
+
+    // Step 1: Zero-wipe ALL *.hot.pass files FIRST before calling any CLI freeze.
+    let wipedHotSessions = 0;
+    try {
+      for (const entry of fs.readdirSync(walletsDir)) {
+        if (!entry.endsWith(".hot.pass")) continue;
+        if (wipeHotPassFileAt(path.join(walletsDir, entry))) {
+          wipedHotSessions++;
         }
-        fs.unlinkSync(hp);
-      } catch (e) {
-        if (e && e.code !== "ENOENT") {
-          try {
-            fs.unlinkSync(hp);
-          } catch {
-            // ignore
-          }
+      }
+    } catch {
+      // Fall back to known vault IDs if walletsDir listing fails.
+      for (const id of ids) {
+        if (wipeHotPassFileAt(hotPassFileFor(id))) {
+          wipedHotSessions++;
         }
       }
     }
+
+    // Step 2: Write lock-free <vaultPath>.freeze markers for ALL vaults FIRST.
+    for (const id of ids) {
+      try {
+        writeFreezeMarker(id);
+        freezeMarkersWritten.push(id);
+      } catch {
+        // continue writing remaining markers
+      }
+    }
+
+    // Step 3: Run CLI `policy freeze` on ALL vaults in parallel.
+    const frozenVaults = [];
+    const failedVaults = [];
+    const errors = [];
+    const results = await Promise.allSettled(
+      ids.map((id) => runCli(cliPath, ["policy", "freeze", "--vault", vaultFile(id)]))
+    );
+    results.forEach((r, idx) => {
+      const id = ids[idx];
+      if (r.status === "fulfilled") {
+        frozenVaults.push(id);
+      } else {
+        failedVaults.push(id);
+        errors.push({ vaultId: id, error: String((r.reason && r.reason.message) || r.reason || "freeze failed") });
+      }
+    });
+
     syncMcpHostConfig();
     try {
       const client = createAlertClient(alertsConfigPath);
       await client.sendAlert({
         type: "master_panic",
         count: frozenVaults.length,
+        frozenCount: frozenVaults.length,
+        totalCount: ids.length,
+        wipedHotSessions,
+        errors,
       });
     } catch {
       // non-fatal
@@ -1106,8 +1434,11 @@ function createDesktopBridge({
     return {
       ok: errors.length === 0,
       frozenVaults,
-      wipedHotSessions: frozenVaults.length,
-      ...(errors.length > 0 ? { errors } : {}),
+      failedVaults,
+      errors,
+      totalCount: ids.length,
+      wipedHotSessions,
+      freezeMarkersWritten,
     };
   }
 
@@ -1196,7 +1527,14 @@ function createDesktopBridge({
 
   async function setFreeze(vaultId, freeze) {
     const vPath = vaultFile(vaultId);
-    return runCli(cliPath, ["policy", freeze ? "freeze" : "unfreeze", "--vault", vPath]);
+    if (freeze) {
+      // M-1: Write lock-free freeze marker FIRST before invoking CLI policy freeze.
+      writeFreezeMarker(vaultId);
+      return runCli(cliPath, ["policy", "freeze", "--vault", vPath]);
+    }
+    const res = await runCli(cliPath, ["policy", "unfreeze", "--vault", vPath]);
+    removeFreezeMarker(vaultId);
+    return res;
   }
 
   async function updatePolicy(vaultId, policyInput) {
@@ -1207,12 +1545,16 @@ function createDesktopBridge({
       approvalThresholdNoid,
       maxSinglePayNoid,
       autoFreezeOnViolation,
+      allowMultiUtxo,
     } = policyInput || {};
 
     const args = ["policy", "set", "--vault", vPath, "--clear-allowlist"];
     args.push("--require-allowlist", requireAllowlist ? "true" : "false");
     if (typeof autoFreezeOnViolation === "boolean") {
       args.push("--auto-freeze-on-violation", autoFreezeOnViolation ? "true" : "false");
+    }
+    if (typeof allowMultiUtxo === "boolean") {
+      args.push("--allow-multi-utxo", allowMultiUtxo ? "true" : "false");
     }
     for (const addr of allowlist || []) {
       const clean = String(addr).trim();
@@ -1272,19 +1614,42 @@ function createDesktopBridge({
         : [];
     return runCli(
       cliPath,
-      ["recover", "--vault", vPath, "--wallet", recWallet, "--passphrase-stdin", ...rpcArgs],
+      ["recover", "--vault", vPath, "--wallet", recWallet, "--passphrase-stdin", ...mandatoryBackupArgs(vaultId), ...rpcArgs],
       { stdinText: `${recoveryPassphrase}\n` }
     );
   }
 
   async function exportBackup(vaultId, destPath, passphrase) {
-    const vPath = vaultFile(vaultId);
+    const safeId = validateVaultId(vaultId);
+    const vPath = vaultFile(safeId);
     const kdfFlag = fastKdfForTests ? ["--fast-kdf"] : [];
-    return runCli(
+    const res = await runCli(
       cliPath,
       ["backup", "--vault", vPath, "--out", path.resolve(destPath), "--passphrase-stdin", ...kdfFlag],
       { stdinText: `${passphrase}\n` }
     );
+    try {
+      let exportedSeq = Number((res && res.backup_seq) || 0);
+      if (!Number.isInteger(exportedSeq) || exportedSeq <= 0) {
+        const st = await runCli(cliPath, ["status", "--vault", vPath]);
+        exportedSeq = Number((st && st.backup_seq) || 0);
+      }
+      if (Number.isInteger(exportedSeq) && exportedSeq > 0) {
+        const settings = loadSettings();
+        settings.lastExportedBackupSeqByVault = {
+          ...(settings.lastExportedBackupSeqByVault || {}),
+          [safeId]: exportedSeq,
+        };
+        settings.lastExportedAtByVault = {
+          ...(settings.lastExportedAtByVault || {}),
+          [safeId]: new Date().toISOString(),
+        };
+        saveSettings(settings);
+      }
+    } catch {
+      // non-fatal metadata update; backup archive itself succeeded
+    }
+    return res;
   }
 
   async function restoreFromBackup(backupPath, vaultId, passphrase) {
@@ -1298,6 +1663,12 @@ function createDesktopBridge({
     );
     const settings = loadSettings();
     settings.activeVaultId = id;
+    const nextSeqMap = { ...(settings.lastExportedBackupSeqByVault || {}) };
+    delete nextSeqMap[id];
+    const nextAtMap = { ...(settings.lastExportedAtByVault || {}) };
+    delete nextAtMap[id];
+    settings.lastExportedBackupSeqByVault = nextSeqMap;
+    settings.lastExportedAtByVault = nextAtMap;
     saveSettings(settings);
     return res;
   }
@@ -1325,7 +1696,7 @@ function createDesktopBridge({
         : [];
     return runCli(
       cliPath,
-      ["escrow", "refund", "--escrow", fp, "--wallet", recWallet, "--passphrase-stdin", ...rpcArgs],
+      ["escrow", "refund", "--escrow", fp, "--vault", vaultFile(safeVault), "--wallet", recWallet, "--passphrase-stdin", ...mandatoryBackupArgs(safeVault), ...rpcArgs],
       { stdinText: `${recoveryPassphrase}\n` }
     );
   }
@@ -1349,7 +1720,7 @@ function createDesktopBridge({
         : [];
     return runCli(
       cliPath,
-      ["sub", "cancel", "--sub", fp, "--wallet", recWallet, "--passphrase-stdin", ...rpcArgs],
+      ["sub", "cancel", "--sub", fp, "--vault", vaultFile(safeVault), "--wallet", recWallet, "--passphrase-stdin", ...mandatoryBackupArgs(safeVault), ...rpcArgs],
       { stdinText: `${recoveryPassphrase}\n` }
     );
   }
@@ -1599,6 +1970,8 @@ function createDesktopBridge({
     createAgentVault,
     getDashboardState,
     setFreeze,
+    setAgentFreeze: setFreeze,
+    freezeAllVaults,
     updatePolicy,
     previewRecovery,
     executeRecovery,
@@ -1618,6 +1991,7 @@ function createDesktopBridge({
     createSubscriptionContract,
     saveAlerts,
     sendTestAlert,
+    markTelegramPollerActive,
     pollTelegramOnce,
   };
 }

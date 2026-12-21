@@ -7,30 +7,34 @@
   <title>NOID AI Wallet</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
-<body>
+<body data-ui-mode="simple">
   <!-- TOP COMMAND STRIP -->
   <header class="topbar">
     <div class="brand">
       <img class="brand-icon" src="./icon.png" alt="">
       <div class="wordmark">NO1D<span class="dia" aria-hidden="true"></span>AI WALLET</div>
-      <span class="wordmark-tag">L1 GUARD</span>
+      <span class="wordmark-tag pro-only">L1 GUARD</span>
     </div>
 
     <span id="nav-sep" class="topbar-sep hidden" aria-hidden="true"></span>
 
     <nav id="main-nav" class="nav-tabs hidden" aria-label="Workspace">
       <button type="button" class="nav-tab active" data-tab="overview">Overview</button>
-      <button type="button" class="nav-tab" data-tab="contracts">Escrow &amp; Subs</button>
-      <button type="button" class="nav-tab" data-tab="alerts">Alerts</button>
+      <button type="button" class="nav-tab pro-only" data-tab="contracts">Escrow &amp; Subs</button>
+      <button type="button" class="nav-tab pro-only" data-tab="alerts">Alerts</button>
     </nav>
 
     <div class="topbar-controls">
-      <select id="vault-select" class="compact-select hidden" aria-label="Select Agent Vault"></select>
+      <div id="ui-mode-toggle" class="mode-toggle hidden" role="group" aria-label="Interface Mode">
+        <button type="button" class="mode-btn active" data-mode="simple">Simple</button>
+        <button type="button" class="mode-btn" data-mode="pro">Pro</button>
+      </div>
+      <select id="vault-select" class="compact-select hidden pro-only" aria-label="Select Agent Vault"></select>
       <button type="button" class="ticker-pill" id="btn-node-pill" title="Configure Parano1d RPC Endpoints">
         <span class="dot" id="node-dot"></span>
         <span id="node-label">LOCAL NODE</span>
       </button>
-      <button type="button" class="btn-ghost btn-sm hidden" id="btn-new-shard">+ Vault</button>
+      <button type="button" class="btn-ghost btn-sm hidden pro-only" id="btn-new-shard">+ Vault</button>
       <button type="button" class="btn-ghost btn-sm" id="btn-refresh">Sync</button>
     </div>
   </header>
@@ -39,14 +43,20 @@
     <!-- HUMAN APPROVAL QUEUE -->
     <section id="approval-zone" class="approval-zone hidden" aria-live="polite"></section>
 
+    <!-- PERSISTENT STATUS / PANIC BANNER -->
+    <section id="status-alert-banner" class="alert-banner hidden" aria-live="assertive">
+      <div id="status-alert-text" class="alert-banner-text"></div>
+      <button type="button" class="btn-ghost btn-sm" id="btn-dismiss-alert">Dismiss</button>
+    </section>
+
     <!-- =================================================================== -->
-    <!-- VIEW 1: T1 SPLIT-PANE VAULT PROVISIONER (ONBOARDING)                -->
+    <!-- VIEW 1: 3-STEP GUIDED VAULT SETUP WIZARD (ONBOARDING)               -->
     <!-- =================================================================== -->
     <section id="view-setup" class="hidden">
       <div class="provision-bar">
         <div>
-          <h1>Provision Agent Vault</h1>
-          <div class="provision-sub">Parano1d L1 period_budget_wallet · Post-quantum V4 · Zero custodian</div>
+          <h1>Set Up Your Agent Vault</h1>
+          <div class="provision-sub">Non-custodial spending cap enforced by Parano1d L1 · Keep cold custody offline</div>
         </div>
         <div class="row">
           <button type="button" class="btn-ghost btn-sm hidden" id="btn-cancel-new">Back to Desk</button>
@@ -55,104 +65,124 @@
       </div>
 
       <div class="provision-grid">
-        <!-- LEFT PANE: CONFIGURATION DESK -->
+        <!-- LEFT PANE: 3-STEP CONFIGURATION WIZARD -->
         <div class="panel">
           <div class="step-strip">
-            <button type="button" class="step-tab active" id="step-chip-1"><span class="step-num">01</span> Guardrail Parameters</button>
+            <button type="button" class="step-tab active" id="step-chip-1"><span class="step-num">01</span> Preset &amp; Budget</button>
             <button type="button" class="step-tab" id="step-chip-2"><span class="step-num">02</span> Custody &amp; Backup</button>
+            <button type="button" class="step-tab" id="step-chip-3"><span class="step-num">03</span> Review &amp; Launch</button>
           </div>
 
           <form id="create-vault-form" class="panel-pad" novalidate>
-            <!-- STEP 1 -->
+            <!-- STEP 1: CHOOSE PRESET & BUDGET -->
             <div id="onboard-step-1">
-              <div class="micro mb-2">Guardrail Profile</div>
+              <div class="micro mb-2">Choose a Preset</div>
               <div class="preset-strip" id="preset-grid">
-                <button type="button" class="preset-btn" data-preset="starter">
+                <button type="button" class="preset-btn selected" data-preset="starter">
+                  <span class="preset-tag">Recommended</span>
                   <span class="preset-label">Starter</span>
-                  <span class="preset-val">10 <span class="c-noid">NOID</span></span>
-                  <span class="preset-sub">24h cap · 1 floor</span>
+                  <span class="preset-val">25 <span class="c-noid">NOID</span></span>
+                  <span class="preset-sub">Single 7-day cap · 10 floor</span>
                 </button>
-                <button type="button" class="preset-btn selected" data-preset="active">
-                  <span class="preset-label">Standard</span>
-                  <span class="preset-val">50 <span class="c-noid">NOID</span></span>
-                  <span class="preset-sub">24h cap · 10 floor</span>
+                <button type="button" class="preset-btn" data-preset="daily">
+                  <span class="preset-label">Daily Bot</span>
+                  <span class="preset-val">50 <span class="c-noid">NOID</span>/day</span>
+                  <span class="preset-sub">7-day vault · ~350 max</span>
                 </button>
                 <button type="button" class="preset-btn" data-preset="custom">
-                  <span class="preset-label">Desk / Custom</span>
-                  <span class="preset-val">250 <span class="c-noid">NOID</span></span>
-                  <span class="preset-sub">Custom cap &amp; cadence</span>
+                  <span class="preset-label">Custom</span>
+                  <span class="preset-val">Flexible</span>
+                  <span class="preset-sub">Custom cap &amp; lifespan</span>
                 </button>
               </div>
 
-              <div class="grid-2">
-                <div class="field">
-                  <label for="f-label"><span>Agent Label</span></label>
-                  <input type="text" id="f-label" value="OpenClaw Treasury" maxlength="64" required>
+              <!-- LIVE HONEST MAX RISK SUMMARY PILL -->
+              <div id="setup-risk-banner" class="risk-pill-box">
+                <div class="risk-pill-head">
+                  <span class="chip chip-safe" id="setup-max-risk-pill">MAX RISK: 25 NOID TOTAL</span>
+                  <span class="mono muted" id="setup-lifespan-pill">Vault lifespan: ~7 days</span>
                 </div>
+                <div class="risk-pill-desc" id="setup-max-risk-desc">
+                  Single-window vault: zero period resets. Even if the hot key is compromised, it can spend at most 25 NOID total and never touch your 10 NOID reserve floor.
+                </div>
+              </div>
+
+              <div class="field mt-3">
+                <label for="f-label"><span>Vault Label</span></label>
+                <input type="text" id="f-label" value="Starter Vault" maxlength="64" required>
+              </div>
+
+              <!-- CUSTOM CONTROLS (REVEALED FOR CUSTOM PRESET) -->
+              <div id="custom-budget-fields" class="hidden">
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="f-budget"><span>Budget per Window</span></label>
+                    <div class="unit-box">
+                      <input type="text" id="f-budget" value="25" required>
+                      <span class="unit-tag">NOID</span>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="f-reserve"><span>Protected Reserve Floor</span></label>
+                    <div class="unit-box">
+                      <input type="text" id="f-reserve" value="10" required>
+                      <span class="unit-tag">NOID</span>
+                    </div>
+                  </div>
+                </div>
+
                 <div class="field">
-                  <label><span>Reset Cadence</span></label>
+                  <label><span>Budget Window Type</span></label>
                   <div class="seg-control" id="cadence-group">
-                    <button type="button" class="seg-btn" data-blocks="120">1H</button>
-                    <button type="button" class="seg-btn active" data-blocks="2880">24H</button>
-                    <button type="button" class="seg-btn" data-blocks="20160">7D</button>
+                    <button type="button" class="seg-btn active" data-blocks="single">Single-Window</button>
+                    <button type="button" class="seg-btn" data-blocks="120">1 Hr</button>
+                    <button type="button" class="seg-btn" data-blocks="2880">Daily</button>
+                    <button type="button" class="seg-btn" data-blocks="20160">7 Days</button>
                     <button type="button" class="seg-btn" data-blocks="custom">Custom</button>
                   </div>
                 </div>
-              </div>
 
-              <div id="custom-cadence-row" class="grid-2 hidden">
-                <div class="field">
-                  <label for="f-cadence-val"><span>Custom Cadence Value</span></label>
-                  <input type="number" id="f-cadence-val" class="mono" value="12" min="1" max="8760">
-                </div>
-                <div class="field">
-                  <label for="f-cadence-unit"><span>Cadence Unit</span></label>
-                  <select id="f-cadence-unit" class="mono">
-                    <option value="hours" selected>Hours (120 blk/hr)</option>
-                    <option value="days">Days (2,880 blk/day)</option>
-                    <option value="blocks">Exact Blocks (~30s)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="grid-2">
-                <div class="field">
-                  <label for="f-budget"><span>Max Spend Per Period</span></label>
-                  <div class="unit-box">
-                    <input type="text" id="f-budget" value="50" required>
-                    <span class="unit-tag">NOID</span>
+                <div id="custom-cadence-row" class="grid-2 hidden">
+                  <div class="field">
+                    <label for="f-cadence-val"><span>Custom Window Value</span></label>
+                    <input type="number" id="f-cadence-val" class="mono" value="12" min="1" max="8760">
+                  </div>
+                  <div class="field">
+                    <label for="f-cadence-unit"><span>Window Unit</span></label>
+                    <select id="f-cadence-unit" class="mono">
+                      <option value="hours" selected>Hours (~120 blk/hr)</option>
+                      <option value="days">Days (~2,880 blk/day)</option>
+                      <option value="blocks">Exact Blocks (~30s)</option>
+                    </select>
                   </div>
                 </div>
-                <div class="field">
-                  <label for="f-reserve"><span>Protected Reserve Floor</span></label>
-                  <div class="unit-box">
-                    <input type="text" id="f-reserve" value="10" required>
-                    <span class="unit-tag">NOID</span>
-                  </div>
-                </div>
-              </div>
 
-              <div class="field">
-                <label for="f-lifetime-days">
-                  <span>Vault Lifetime / Cold Recovery Window (Custom Days)</span>
-                  <span class="c-safe" id="f-lifetime-hint">30d · +86,400 blk</span>
-                </label>
-                <div class="row">
-                  <div class="chip-strip" id="lifetime-chips">
-                    <button type="button" class="quick-chip" data-days="7">7D</button>
-                    <button type="button" class="quick-chip active" data-days="30">30D</button>
-                    <button type="button" class="quick-chip" data-days="90">90D</button>
-                    <button type="button" class="quick-chip" data-days="365">1Y</button>
+                <div class="field">
+                  <label for="f-lifetime-days">
+                    <span>Vault Lifespan (Cold Recovery Unlock)</span>
+                    <span class="c-safe" id="f-lifetime-hint">~7 days · 20,160 blocks</span>
+                  </label>
+                  <div class="row">
+                    <div class="chip-strip" id="lifetime-chips">
+                      <button type="button" class="quick-chip active" data-days="7">7D</button>
+                      <button type="button" class="quick-chip" data-days="14">14D</button>
+                      <button type="button" class="quick-chip" data-days="30">30D</button>
+                      <button type="button" class="quick-chip" data-days="90">90D</button>
+                      <button type="button" class="quick-chip" data-days="365">1Y</button>
+                    </div>
+                    <div class="unit-box">
+                      <input type="number" id="f-lifetime-days" value="7" min="1" max="90" required>
+                      <span class="unit-tag">DAYS</span>
+                    </div>
                   </div>
-                  <div class="unit-box">
-                    <input type="number" id="f-lifetime-days" value="30" min="1" max="3650" required>
-                    <span class="unit-tag">DAYS</span>
+                  <div class="micro muted mt-2" id="f-lifetime-cap-note">
+                    Single-window vaults support up to 90 days. Switch to Recurring for up to 10 years.
                   </div>
                 </div>
               </div>
 
               <details class="disclosure">
-                <summary><span>L1 BLOCK PARAMETERS &amp; RPC OVERRIDE</span><span>+</span></summary>
+                <summary><span>ADVANCED: L1 BLOCK HEIGHTS &amp; NODE RPC</span><span>+</span></summary>
                 <div class="disclosure-body">
                   <div class="grid-2">
                     <div class="field">
@@ -161,7 +191,7 @@
                     </div>
                     <div class="field">
                       <label for="f-recover-at"><span>Cold Recovery Height</span></label>
-                      <input type="number" id="f-recover-at" class="mono" value="467730" min="2" required>
+                      <input type="number" id="f-recover-at" class="mono" value="401490" min="2" required>
                     </div>
                   </div>
                   <div class="field">
@@ -172,7 +202,7 @@
                       <button type="button" class="quick-chip" id="btn-setup-rpc-public">Use Public Dual HTTPS (rpc1 + rpc2)</button>
                     </div>
                   </div>
-                  <div class="micro" id="setup-l1-hint">Period: 2,880 blocks (~24h) · Recovery: +86,400 blocks (~30d)</div>
+                  <div class="micro" id="setup-l1-hint">Window: ~7 days (20,160 blocks) · Recovery: ~7 days (+20,160 blocks)</div>
                 </div>
               </details>
 
@@ -182,9 +212,13 @@
               </div>
             </div>
 
-            <!-- STEP 2 -->
+            <!-- STEP 2: COLD CUSTODY & BACKUP -->
             <div id="onboard-step-2" class="hidden">
-              <div class="micro mb-2">Cold Recovery Custody Mode</div>
+              <div class="micro mb-2">Cold Recovery Custody</div>
+              <div class="note-box note-box-inline mb-3" id="step2-cold-guidance">
+                Keep your cold recovery key on a separate or offline device. Cold recovery unlocks in ~7 days — not before. Nobody can unlock or sweep funds early.
+              </div>
+
               <div class="seg-control" id="custody-mode-tabs">
                 <button type="button" class="seg-btn active" data-mode="generate">Generate New Cold Key</button>
                 <button type="button" class="seg-btn" data-mode="external">Use Existing Cold Address</button>
@@ -195,65 +229,95 @@
                   <span>Cold Recovery Passphrase</span>
                   <span class="c-due">NEVER WRITTEN TO DISK</span>
                 </label>
-                <input type="password" id="f-rec-pass" placeholder="8+ chars — controls cold L1 sweep &amp; escrow/sub refunds">
+                <input type="password" id="f-rec-pass" placeholder="8+ chars — unlocks cold sweep &amp; escrow/sub refunds">
               </div>
 
               <div class="field hidden" id="wrap-rec-addr">
                 <label for="f-rec-addr">
                   <span>External Cold Parano1d Address</span>
-                  <span class="c-safe">HARDWARE / PARANO1D WALLET</span>
+                  <span class="c-safe">OFFLINE / HARDWARE WALLET</span>
                 </label>
                 <input type="text" id="f-rec-addr" class="mono" placeholder="o1... or noid1... (cold key never enters this machine)">
               </div>
 
-              <div class="grid-2">
-                <div class="field">
-                  <label for="f-bak-pass">
-                    <span>.no1dbackup Passphrase</span>
-                    <span class="c-safe">ARGON2ID</span>
-                  </label>
-                  <input type="password" id="f-bak-pass" placeholder="Must differ from cold recovery">
+              <div class="risk-pill-box mt-3" id="step2-auto-backup-card">
+                <div class="risk-pill-head">
+                  <span class="chip chip-safe">Automatic Pre-Broadcast Backup ✓</span>
+                  <span class="mono muted">256-BIT · MODE 0600</span>
                 </div>
-                <div class="field">
-                  <label for="f-bak-pass2"><span>Confirm Backup Passphrase</span></label>
-                  <input type="password" id="f-bak-pass2" placeholder="Repeat backup passphrase">
+                <div class="risk-pill-desc">
+                  NOID AI Wallet automatically creates a dedicated local 256-bit backup key (<code>0600</code>) to encrypt and refresh <code>.no1dbackup</code> before every payment.
                 </div>
-              </div>
-
-              <div class="note-box">
-                Two-key separation: hot agent signing uses an isolated OS session bounded strictly by L1 consensus. Your cold recovery custody is never saved in plaintext and survives Master Panic.
+                <div class="risk-pill-desc">
+                  After creating the vault, use <strong>Export Backup</strong> on the dashboard to save an off-device <code>.no1dbackup</code> encrypted with your own passphrase (USB / iCloud / password manager).
+                </div>
               </div>
 
               <div class="row-between mt-3">
                 <button type="button" class="btn-ghost" id="btn-step-back">← Back</button>
-                <button type="submit" class="btn-primary btn-lg" id="btn-create-submit">Deploy Guarded Vault</button>
+                <button type="button" class="btn-primary btn-lg" id="btn-step-next-2">Next: Review &amp; Launch →</button>
+              </div>
+            </div>
+
+            <!-- STEP 3: REVIEW & LAUNCH -->
+            <div id="onboard-step-3" class="hidden">
+              <div class="micro mb-2">Review Your Guarded Vault</div>
+              <div class="review-card">
+                <div class="spec-row">
+                  <span class="spec-k">Preset / Label</span>
+                  <span class="spec-v" id="rev-label">Starter · Starter Vault</span>
+                </div>
+                <div class="spec-row">
+                  <span class="spec-k">Spending Budget</span>
+                  <span class="spec-v" id="rev-budget">25 NOID (single window)</span>
+                </div>
+                <div class="spec-row">
+                  <span class="spec-k">Reserve Floor</span>
+                  <span class="spec-v" id="rev-reserve">10 NOID (locked for cold recovery)</span>
+                </div>
+                <div class="spec-row">
+                  <span class="spec-k">Honest Max Risk</span>
+                  <span class="spec-v c-safe" id="rev-max-risk">25 NOID total</span>
+                </div>
+                <div class="spec-row">
+                  <span class="spec-k">Vault Lifespan</span>
+                  <span class="spec-v" id="rev-lifespan">~7 days</span>
+                </div>
+                <div class="spec-row">
+                  <span class="spec-k">Cold Custody</span>
+                  <span class="spec-v" id="rev-custody">New local cold wallet (passphrase not stored)</span>
+                </div>
+              </div>
+
+              <div class="warning-card mt-3">
+                <div class="warning-title">Single-Use Deposit Address Rule</div>
+                <div class="warning-desc">
+                  Send one deposit per address. After each payment, your vault rotates to a new address — sending again to an old address strands coins until cold recovery unlocks.
+                </div>
+              </div>
+
+              <div class="row-between mt-3">
+                <button type="button" class="btn-ghost" id="btn-step-back-3">← Back</button>
+                <button type="submit" class="btn-primary btn-lg" id="btn-create-submit">Create Vault</button>
               </div>
             </div>
           </form>
         </div>
 
-        <!-- RIGHT PANE: LIVE L1 CONSENSUS ENVELOPE -->
+        <!-- RIGHT PANE: LIVE SAFETY SUMMARY -->
         <aside class="panel panel-accent-safe">
           <div class="panel-head">
-            <h2 class="panel-title">L1 Consensus Envelope</h2>
+            <h2 class="panel-title">Safety Envelope</h2>
             <span class="chip chip-safe">LIVE SPEC</span>
           </div>
           <div class="spec-list">
             <div class="spec-row">
-              <span class="spec-k">Template</span>
-              <span class="spec-v">period_budget_wallet</span>
+              <span class="spec-k">Max Risk</span>
+              <span class="spec-v c-safe" id="spec-max-risk">25 NOID total</span>
             </div>
             <div class="spec-row">
-              <span class="spec-k">Opening Size</span>
-              <span class="spec-v">699 bytes</span>
-            </div>
-            <div class="spec-row">
-              <span class="spec-k">Authorization</span>
-              <span class="spec-v c-safe">noid_gkr V4 · PQ</span>
-            </div>
-            <div class="spec-row">
-              <span class="spec-k">Max Period Spend</span>
-              <span class="spec-v"><span id="spec-cap">50</span> <span class="c-noid">NOID</span> / <span id="spec-cadence">24h</span></span>
+              <span class="spec-k">Budget Cap</span>
+              <span class="spec-v"><span id="spec-cap">25</span> <span class="c-noid">NOID</span> / <span id="spec-cadence">~7 days</span></span>
             </div>
             <div class="spec-row">
               <span class="spec-k">Reserve Floor</span>
@@ -261,33 +325,57 @@
             </div>
             <div class="spec-row">
               <span class="spec-k">Cold Recovery</span>
-              <span class="spec-v" id="spec-recover">Block 386,400 (~30d)</span>
+              <span class="spec-v" id="spec-recover">~7 days</span>
+            </div>
+            <div class="spec-row pro-only">
+              <span class="spec-k">Template</span>
+              <span class="spec-v">period_budget_wallet</span>
+            </div>
+            <div class="spec-row pro-only">
+              <span class="spec-k">Opening Size</span>
+              <span class="spec-v">699 bytes</span>
+            </div>
+            <div class="spec-row pro-only">
+              <span class="spec-k">Authorization</span>
+              <span class="spec-v c-safe">noid_gkr V4 · PQ</span>
             </div>
             <div class="spec-row">
-              <span class="spec-k">42-Block Pruning</span>
-              <span class="spec-v c-safe">Auto .no1dbackup</span>
+              <span class="spec-k">Auto-Backup</span>
+              <span class="spec-v c-safe">Before every pay</span>
             </div>
           </div>
           <div class="note-box">
-            Even if the AI agent and host hot key are completely compromised, Parano1d L1 consensus rejects any spend over the period cap or below the reserve floor.
+            Parano1d L1 consensus enforces your spending cap and reserve floor independently of the AI agent. If the hot signing key is compromised, it cannot exceed these limits.
           </div>
         </aside>
       </div>
     </section>
 
     <!-- =================================================================== -->
-    <!-- VIEW 2: T1 INSTITUTIONAL CONTROL DESK (DASHBOARD)                   -->
+    <!-- VIEW 2: CONTROL DESK (DASHBOARD — SIMPLE & PRO MODES)               -->
     <!-- =================================================================== -->
     <section id="view-dashboard" class="hidden">
       <!-- TAB 1: OVERVIEW -->
       <div id="tab-overview">
-        <!-- MULTI-SHARD AUTO-ROUTING FLEET BAR (2+ SHARDS) -->
-        <div id="fleet-bar" class="fleet-bar hidden">
+        <!-- STRANDED PAST-ROOT BALANCE WARNING (SHOWN WHEN > 0 IN BOTH MODES) -->
+        <section id="stranded-warning" class="warning-card mb-3 hidden" role="alert">
+          <div class="row-between">
+            <div class="warning-title">Action Notice: Funds on Previous Deposit Address</div>
+            <span class="chip chip-due" id="stranded-amount-chip">0 NOID</span>
+          </div>
+          <div class="warning-desc" id="stranded-warning-desc">
+            An older deposit address holds funds that cannot be spent by the agent right now. They remain recoverable once cold recovery unlocks.
+          </div>
+          <div id="stranded-roots-detail" class="pro-only mt-2"></div>
+        </section>
+
+        <!-- MULTI-SHARD AUTO-ROUTING FLEET BAR (2+ SHARDS, PRO ONLY) -->
+        <div id="fleet-bar" class="fleet-bar hidden pro-only">
           <span id="fleet-summary">AUTO-SHARD FLEET · 0 SHARDS</span>
           <span class="c-safe">ZERO-WAIT PARALLEL ROUTING ACTIVE</span>
         </div>
 
-        <!-- 4-CELL HYPERLIQUID TELEMETRY STRIP -->
+        <!-- TELEMETRY STRIP -->
         <section class="telemetry-strip" aria-label="Vault Telemetry">
           <div class="t-cell">
             <div class="t-head">
@@ -308,13 +396,17 @@
 
           <div class="t-cell">
             <div class="t-head">
-              <span class="micro">Period Allowance</span>
-              <span class="micro c-due" id="dash-reset-info">RESETS ~24H</span>
+              <span class="micro">Remaining Budget</span>
+              <span class="chip chip-safe" id="dash-max-risk-pill">MAX RISK: —</span>
             </div>
             <div class="t-med">
               <span id="dash-rem-budget">0 / 0</span> <span class="c-noid">NOID</span>
             </div>
             <progress class="budget-progress" id="budget-fill" max="100" value="0"></progress>
+            <div class="t-foot">
+              <span id="dash-reset-info">Single window</span>
+              <span id="dash-max-risk-note" class="muted"></span>
+            </div>
           </div>
 
           <div class="t-cell">
@@ -326,52 +418,55 @@
               <span id="badge-reserve">0</span> <span class="c-noid">NOID</span>
             </div>
             <div class="t-foot">
-              <span>Untouchable by agent</span>
+              <span id="dash-recover-eta">Cold recovery ready</span>
             </div>
           </div>
 
           <div class="t-cell">
             <div class="t-head">
-              <span class="micro">Safety Net</span>
-              <span class="chip chip-safe">0600</span>
+              <span class="micro">Backup Status</span>
+              <span class="chip chip-safe" id="badge-backup-chip">OK</span>
             </div>
-            <div class="t-med c-safe" id="badge-backup">.no1dbackup #1</div>
+            <div class="t-med c-safe" id="badge-backup">Backup updated ✓</div>
             <div class="t-foot">
-              <span>Cold custody split</span>
+              <span id="badge-backup-time">Checked locally</span>
+              <span id="badge-backup-seq" class="pro-only"></span>
             </div>
           </div>
         </section>
 
-        <!-- FLAT COMMAND ACTION STRIP -->
+        <!-- ACTION STRIP -->
         <section class="action-strip" aria-label="Vault Actions">
           <div class="action-group">
             <button type="button" class="btn-primary" id="btn-deposit">+ Deposit NOID</button>
             <button type="button" class="btn-danger" id="btn-freeze">Freeze Agent</button>
-            <button type="button" class="btn-amber" id="btn-paranoid">Paranoid Lock</button>
+            <button type="button" class="btn-amber" id="btn-paranoid">Master Panic</button>
             <button type="button" class="btn-ghost" id="btn-recover">Cold Sweep</button>
           </div>
           <div class="action-group">
-            <button type="button" class="btn-ghost btn-sm" id="btn-sim-attack">Test Guardrail</button>
+            <button type="button" class="btn-ghost btn-sm pro-only" id="btn-sim-attack">Test Guardrail</button>
             <button type="button" class="btn-ghost btn-sm" id="btn-backup">Backup / Restore</button>
+            <button type="button" class="link-btn simple-only" id="btn-open-alerts-simple">Telegram Alerts →</button>
           </div>
         </section>
 
-        <!-- FINALITY TRACKER (ONLY WHEN CONFIRMING) -->
+        <!-- FINALITY PROGRESS BAR (SHOWN WHEN CONFIRMING) -->
         <div id="finality-box" class="finality-strip hidden">
           <div class="row-between">
-            <span class="micro c-due" id="finality-title">CONFIRMING ON PARANO1D L1</span>
-            <span class="mono c-due" id="finality-count">0 / 18 blocks</span>
+            <span class="micro c-due" id="finality-title">FINALIZING ON PARANO1D L1</span>
+            <span class="mono c-due" id="finality-count">0 / 18 blocks · ~9 min left</span>
           </div>
           <progress class="finality-bar" id="finality-bar" max="18" value="0"></progress>
         </div>
 
-        <!-- 2-COLUMN TERMINAL WORKSPACE -->
+        <!-- 2-COLUMN WORKSPACE -->
         <div class="desk-grid">
-          <!-- LEFT: ACTIVITY & SECURITY LOG -->
+          <!-- LEFT: LIVE SPEND FEED -->
           <section class="panel">
             <div class="panel-head">
-              <h2 class="panel-title" title="Parano1d L1 receipts and blocked spend attempts">Activity &amp; Security Log</h2>
-              <span class="panel-sub mono">RECEIPTS · BLOCKED ATTEMPTS</span>
+              <h2 class="panel-title" title="Parano1d L1 receipts and blocked spend attempts">Live Spend Feed</h2>
+              <span class="panel-sub mono pro-only">RECEIPTS · PROOFS · BLOCKED</span>
+              <span class="panel-sub simple-only">Payments &amp; blocked attempts</span>
             </div>
             <div class="ledger-head">
               <span>Time</span>
@@ -400,14 +495,14 @@
                   <button type="button" class="btn-outline-ai" id="btn-install-mcp">1-Click Install</button>
                   <button type="button" class="btn-ghost" id="btn-copy-mcp">Copy Config JSON</button>
                 </div>
-                <div class="grid-2">
+                <div class="grid-2 pro-only">
                   <button type="button" class="btn-ghost btn-sm" id="btn-copy-doctor">Copy Health Check</button>
                   <button type="button" class="btn-ghost btn-sm" id="btn-copy-headless">Copy CLI Setup</button>
                 </div>
-                <div id="hot-wiped-banner" class="note-box hidden mt-2">
-                  Autonomous MCP hot key is unarmed (Master Panic lock or restored cold backup). Your L1 funds remain safe for Cold Sweep — deploy a replacement shard (+ Vault) to re-arm autonomous MCP signing.
+                <div id="hot-wiped-banner" class="note-box note-box-inline hidden mt-2">
+                  Autonomous MCP hot key is unarmed (Master Panic lock or restored cold backup). Your L1 funds remain safe for Cold Sweep — switch to Pro and deploy a replacement shard (+ Vault) to re-arm autonomous MCP signing.
                 </div>
-                <details class="disclosure">
+                <details class="disclosure pro-only">
                   <summary><span>INSPECT MCP JSON &amp; PATH</span><span>+</span></summary>
                   <div class="disclosure-body">
                     <div class="micro mb-2" id="mcp-file-hint"></div>
@@ -426,7 +521,7 @@
                 <div class="grid-2">
                   <div class="field">
                     <label for="p-max-single"><span>Max per Payment (NOID)</span></label>
-                    <input type="text" id="p-max-single" class="mono" placeholder="Period cap">
+                    <input type="text" id="p-max-single" class="mono" placeholder="Budget cap">
                   </div>
                   <div class="field">
                     <label for="p-threshold"><span>Ask Me Above (NOID)</span></label>
@@ -452,7 +547,7 @@
                 <div class="toggle-row">
                   <div>
                     <div class="toggle-title">Auto-Freeze on Suspicious Spend</div>
-                    <div class="toggle-desc">Freeze immediately if a limit or allowlist rule is hit</div>
+                    <div class="toggle-desc">Freeze vault if a limit or allowlist rule is hit</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="p-auto-freeze" checked>
@@ -460,9 +555,20 @@
                   </label>
                 </div>
 
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Allow Multi-UTXO Spend</div>
+                    <div class="toggle-desc">Allow spending when multiple deposits share this address</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="p-allow-multi-utxo">
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+
                 <button type="button" class="btn-primary btn-full mt-2" id="btn-save-policy">Save Rules</button>
 
-                <div id="bunkers-section" class="mt-3 hidden">
+                <div id="bunkers-section" class="mt-3 hidden pro-only">
                   <div class="micro mb-2">Active Paranoid Bunkers (L1 Timelock)</div>
                   <div id="bunkers-list"></div>
                 </div>
@@ -472,7 +578,7 @@
         </div>
       </div>
 
-      <!-- TAB 2: ESCROW & SUBSCRIPTIONS -->
+      <!-- TAB 2: ESCROW & SUBSCRIPTIONS (PRO ONLY) -->
       <div id="tab-contracts" class="hidden">
         <div class="desk-grid-equal">
           <div class="stack-col">
@@ -506,7 +612,7 @@
                     </div>
                   </div>
                 </div>
-                <div id="esc-preview" class="calc-strip amber">EXPIRES IN 1h (120 blocks) · COLD REFUND UNLOCKS AFTER EXPIRY</div>
+                <div id="esc-preview" class="calc-strip amber">Expires in ~1 hr (120 blocks) · Cold refund unlocks after expiry</div>
                 <div class="field">
                   <label for="esc-memo"><span>Reference / Job ID</span></label>
                   <input type="text" id="esc-memo" placeholder="GPU batch #42">
@@ -554,7 +660,7 @@
                     </div>
                   </div>
                 </div>
-                <div id="sub-preview" class="calc-strip">TOTAL PREFUND: 20.1325 NOID (4 × 5 NOID + 0.1325 NOID L1 fees) · 2,880 blk/cycle</div>
+                <div id="sub-preview" class="calc-strip">Total prefund: 20.1325 NOID (4 × 5 + 0.1325 L1 fees) · ~24 hr/cycle (2,880 blocks)</div>
                 <div class="field">
                   <label for="sub-label"><span>Subscription Label</span></label>
                   <input type="text" id="sub-label" value="Inference API">
@@ -660,7 +766,7 @@
             <div class="spec-list">
               <div class="spec-row">
                 <span class="spec-k">/freeze</span>
-                <span class="spec-v">Freeze all agent shards immediately</span>
+                <span class="spec-v">Freeze agent vaults (blocks new spends)</span>
               </div>
               <div class="spec-row">
                 <span class="spec-k">/panic</span>
@@ -684,7 +790,7 @@
               </div>
             </div>
             <div class="note-box">
-              Every inbound update verifies private-chat ID, sender UID, non-bot origin, and 120s freshness. Unfreezing after a Tripwire or Master Panic can never be triggered over Telegram.
+              Every inbound update verifies private-chat ID, sender UID, non-bot origin, and 120s freshness for approvals. Unfreezing after a Tripwire or Master Panic can never be triggered over Telegram.
             </div>
           </section>
         </div>
@@ -700,6 +806,12 @@
         <button type="button" class="btn-ghost btn-sm" data-close="modal-deposit">Close</button>
       </div>
       <div class="modal-body">
+        <div class="warning-card mb-3" role="alert">
+          <div class="warning-title">Single-Use Deposit Address</div>
+          <div class="warning-desc">
+            Send one deposit only. After your first payment, the vault moves to a new address — sending again to an old address strands coins until cold recovery.
+          </div>
+        </div>
         <div class="deposit-row">
           <div id="deposit-qr" class="qr-wrap"></div>
           <div class="stack-col">
@@ -719,7 +831,7 @@
           <div class="dim">Bridge-free HTLC atomic swap straight into this L1-guarded vault address — zero custodian, zero wrapped tokens.</div>
         </div>
         <div class="note-box mt-3">
-          Send NOID from Parano1d Wallet or No1d Swap. Your vault's 699-byte L1 opening is already sealed and verified inside .no1dbackup.
+          Send NOID from Parano1d Wallet or No1d Swap. Your vault's 699-byte L1 opening is sealed and verified inside .no1dbackup.
         </div>
       </div>
     </div>
@@ -771,23 +883,23 @@
     </div>
   </div>
 
-  <!-- MODAL: PARANOID MODE -->
+  <!-- MODAL: MASTER PANIC & PARANOID BUNKER -->
   <div class="modal-backdrop hidden" id="modal-paranoid">
     <div class="modal">
       <div class="modal-head">
-        <h3>Paranoid Mode</h3>
+        <h3 id="paranoid-modal-title">Master Panic</h3>
         <button type="button" class="btn-ghost btn-sm" data-close="modal-paranoid">Close</button>
       </div>
       <div class="modal-body">
         <div class="modal-section danger-zone">
-          <div class="micro c-alarm mb-2">0-Second Master Panic Lockdown</div>
-          <p class="muted mb-2">Immediately freezes every agent shard and zero-wipes all active hot signing sessions. Vault state, .no1dbackup, and cold recovery custody stay untouched.</p>
+          <div class="micro c-alarm mb-2">Master Panic Lockdown</div>
+          <p class="muted mb-2">Blocks new spends, halts in-flight proving before broadcast, and wipes active hot signing sessions. Any transaction already accepted by the network cannot be recalled. Vault state, .no1dbackup, and cold recovery custody stay intact.</p>
           <button type="button" class="btn-danger-solid btn-full" id="btn-master-panic">Trigger Master Panic Now</button>
         </div>
 
-        <div class="modal-section">
+        <div class="modal-section pro-only">
           <div class="micro c-due mb-2">Paranoid Bunker (L1 timelocked_vault — Zero Early Exit)</div>
-          <p class="muted mb-2">Locks funds inside a native Parano1d L1 timelock. Nobody — not even you — can spend before the exact unlock block.</p>
+          <p class="muted mb-2">Locks funds inside a native Parano1d L1 timelock. Nobody — not even you — can spend before the unlock time.</p>
           <div class="field">
             <label for="b-label"><span>Bunker Label</span></label>
             <input type="text" id="b-label" value="Custom Panic Lock">
@@ -812,7 +924,7 @@
               </div>
             </div>
           </div>
-          <div id="b-lock-preview" class="calc-strip amber">LOCK: 7d 0h (20,160 blocks) · UNLOCKS AT #320,160 · ZERO EARLY EXIT</div>
+          <div id="b-lock-preview" class="calc-strip amber">Lock: ~7 days (20,160 blocks) · Zero early exit</div>
           <div class="field">
             <label for="b-owner"><span>Cold Owner Address</span></label>
             <input type="text" id="b-owner" class="mono" placeholder="Auto-filled from cold recovery key">
@@ -831,7 +943,7 @@
   <div class="modal-backdrop hidden" id="modal-recover">
     <div class="modal">
       <div class="modal-head">
-        <h3>Cold Recovery Sweep (RECOVERY_CLOSE)</h3>
+        <h3>Cold Recovery Sweep</h3>
         <button type="button" class="btn-ghost btn-sm" data-close="modal-recover">Close</button>
       </div>
       <div class="modal-body">

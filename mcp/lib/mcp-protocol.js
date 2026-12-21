@@ -1,6 +1,6 @@
 "use strict";
 /**
- * Standard MCP (Model Context Protocol) JSON-RPC 2.0 handler for NOID AI Wallet v1.0.0.
+ * Standard MCP (Model Context Protocol) JSON-RPC 2.0 handler for NOID AI Wallet v1.0.3.
  *
  * Exposes 12 autonomous, Parano1d L1 consensus-guarded tools:
  *   1. wallet_balance
@@ -27,7 +27,7 @@ const { sanitizeForLlm } = require("./policy-daemon");
 const PROTOCOL_VERSION = "2024-11-05";
 const SERVER_INFO = Object.freeze({
   name: "noid-ai-wallet",
-  version: "1.0.2",
+  version: "1.0.3",
 });
 
 const TOOLS = Object.freeze([

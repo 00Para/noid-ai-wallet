@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use noid_core::Block128;
 use noid_tx::experimental_object::{ObjectIntent, ObjectOpening};
 use noid_tx::hash_paged_spend;
 use noid_vault_core::{
@@ -141,6 +142,96 @@ pub struct PendingVaultSend {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_hash: Option<String>,
     pub created_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_slot_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_creation_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_opening_hex: Option<String>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PastRootRecord {
+    /// Compact 16-byte `ObjectOpening.state` (32 lowercase hex chars, big-endian `u128`).
+    /// Reconstructs the exact 699-byte `ObjectOpening` from `initial_opening_hex` + `state`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_hex: Option<String>,
+    /// Legacy 699-byte opening hex kept ONLY for backward-compatible loading of older vaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_hex: Option<String>,
+    pub root_address: String,
+    pub retired_at_height: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub last_balance_micronoid: u64,
+}
+
+impl PastRootRecord {
+    pub fn from_opening(
+        opening: &ObjectOpening,
+        retired_at_height: u64,
+        last_balance_micronoid: u64,
+    ) -> Self {
+        Self {
+            state_hex: Some(hex::encode(opening.state.0.to_be_bytes())),
+            opening_hex: None,
+            root_address: opening.root().to_bech32(),
+            retired_at_height,
+            last_balance_micronoid,
+        }
+    }
+}
+
+/// Reconstruct and validate a `PastRootRecord`'s 699-byte `ObjectOpening` against the vault's
+/// immutable `initial_opening` template. Supports compact `state_hex` (32 hex chars) and legacy
+/// full `opening_hex` (1,398 hex chars).
+pub fn resolve_past_root_opening(
+    initial_opening: &ObjectOpening,
+    rec: &PastRootRecord,
+) -> Result<ObjectOpening, String> {
+    if let Some(ref sh) = rec.state_hex {
+        let bytes = validate_canonical_lower_hex("past_roots.state_hex", sh, 16)?;
+        let arr: [u8; 16] = bytes
+            .try_into()
+            .map_err(|_| "past_roots.state_hex must be 16 bytes".to_string())?;
+        let val = u128::from_be_bytes(arr);
+        let mut op = initial_opening.clone();
+        op.state = Block128(val);
+        check_mm_vault_opening(&op)
+            .map_err(|e| format!("past_roots.state_hex: opening failed consensus guard: {e}"))?;
+        if op.root().to_bech32() != rec.root_address {
+            return Err("past_roots entry root_address mismatch".to_string());
+        }
+        if let Some(ref oh) = rec.opening_hex {
+            let pop = decode_vault_opening("past_roots.opening_hex", oh)?;
+            if opening_bytes(&pop)? != opening_bytes(&op)? {
+                return Err("past_roots entry state_hex/opening_hex mismatch".to_string());
+            }
+        }
+        return Ok(op);
+    }
+    if let Some(ref oh) = rec.opening_hex {
+        let pop = decode_vault_opening("past_roots.opening_hex", oh)?;
+        if pop.program != initial_opening.program
+            || pop.claim_authority != initial_opening.claim_authority
+            || pop.recovery_authority != initial_opening.recovery_authority
+            || pop.deadline != initial_opening.deadline
+            || pop.claim_recipient != initial_opening.claim_recipient
+            || pop.recovery_recipient != initial_opening.recovery_recipient
+            || pop.rules != initial_opening.rules
+        {
+            return Err("past_roots entry drifted from vault policy".to_string());
+        }
+        if pop.root().to_bech32() != rec.root_address {
+            return Err("past_roots entry root_address mismatch".to_string());
+        }
+        return Ok(pop);
+    }
+    Err("past_root missing state_hex and opening_hex".to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +368,144 @@ pub fn append_successor_log(vault_path: &Path, entry: &SuccessorLogEntry) -> Res
     append_line_0600(&successor_log_path(vault_path), &line)
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RepairLogReport {
+    pub ok: bool,
+    pub log_path: String,
+    pub repaired: bool,
+    pub kept_entries: usize,
+    pub dropped_lines: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damaged_backup_path: Option<String>,
+    pub message: String,
+}
+
+fn parse_valid_successor_line(line: &str) -> Option<SuccessorLogEntry> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let entry: SuccessorLogEntry = serde_json::from_str(line).ok()?;
+    if entry.schema != SUCCESSOR_LOG_SCHEMA {
+        return None;
+    }
+    let opening = decode_vault_opening("successor_log.next_opening_hex", &entry.next_opening_hex).ok()?;
+    if opening.root().to_bech32() != entry.next_root_address {
+        return None;
+    }
+    let digest = sha256_hex(&opening_bytes(&opening).ok()?);
+    if digest != entry.opening_sha256 {
+        return None;
+    }
+    Some(entry)
+}
+
+/// Leniently read any valid complete entries from `<vault>.successors.jsonl`, returning
+/// `(valid_entries, optional_damage_warning)`. Used during cold recovery (M-5) so a torn
+/// trailing line never blocks recovering funds.
+pub fn read_valid_successor_entries_lenient(
+    vault_path: &Path,
+) -> (Vec<SuccessorLogEntry>, Option<String>) {
+    match verify_successor_log_intact(vault_path) {
+        Ok(entries) => (entries, None),
+        Err(err) => {
+            let log_path = successor_log_path(vault_path);
+            let mut valid = Vec::new();
+            if let Ok(bytes) = read_regular_file_bounded(&log_path, MAX_SUCCESSOR_LOG_BYTES, true) {
+                for chunk in bytes.split(|&b| b == b'\n') {
+                    if let Ok(line) = std::str::from_utf8(chunk) {
+                        if let Some(entry) = parse_valid_successor_line(line) {
+                            valid.push(entry);
+                        }
+                    }
+                }
+            }
+            (valid, Some(err))
+        }
+    }
+}
+
+/// Repair a torn/damaged `<vault>.successors.jsonl` by moving damaged bytes to
+/// `<vault>.successors.jsonl.damaged` (`0600`) and keeping all cryptographically valid JSONL lines (M-5).
+pub fn repair_successor_log(vault_path: &Path) -> Result<RepairLogReport, String> {
+    let log_path = successor_log_path(vault_path);
+    if !log_path.exists() {
+        return Ok(RepairLogReport {
+            ok: true,
+            log_path: log_path.display().to_string(),
+            repaired: false,
+            kept_entries: 0,
+            dropped_lines: 0,
+            damaged_backup_path: None,
+            message: "Successor log does not exist; nothing to repair".to_string(),
+        });
+    }
+    if let Ok(entries) = verify_successor_log_intact(vault_path) {
+        return Ok(RepairLogReport {
+            ok: true,
+            log_path: log_path.display().to_string(),
+            repaired: false,
+            kept_entries: entries.len(),
+            dropped_lines: 0,
+            damaged_backup_path: None,
+            message: "Successor log is already intact".to_string(),
+        });
+    }
+
+    let bytes = read_regular_file_bounded(&log_path, MAX_SUCCESSOR_LOG_BYTES, true)?;
+    let mut valid_out = Vec::new();
+    let mut damaged_out = Vec::new();
+    let mut dropped_lines = 0usize;
+
+    // Split preserving newline boundaries; check if final segment lacked a trailing newline.
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let rel_nl = bytes[start..].iter().position(|&b| b == b'\n');
+        let (seg, has_nl, next_start) = match rel_nl {
+            Some(pos) => (&bytes[start..start + pos], true, start + pos + 1),
+            None => (&bytes[start..], false, bytes.len()),
+        };
+        if has_nl {
+            if let Ok(line) = std::str::from_utf8(seg) {
+                if parse_valid_successor_line(line).is_some() {
+                    valid_out.extend_from_slice(seg);
+                    valid_out.push(b'\n');
+                    start = next_start;
+                    continue;
+                }
+            }
+        }
+        damaged_out.extend_from_slice(seg);
+        if has_nl {
+            damaged_out.push(b'\n');
+        }
+        dropped_lines += 1;
+        start = next_start;
+    }
+
+    let mut damaged_os = log_path.as_os_str().to_os_string();
+    damaged_os.push(".damaged");
+    let damaged_path = PathBuf::from(damaged_os);
+    write_atomic_0600(&damaged_path, &damaged_out, false)?;
+    write_atomic_0600(&log_path, &valid_out, false)?;
+
+    // Confirm repaired log passes strict fail-closed verification.
+    let verified = verify_successor_log_intact(vault_path)?;
+    Ok(RepairLogReport {
+        ok: true,
+        log_path: log_path.display().to_string(),
+        repaired: true,
+        kept_entries: verified.len(),
+        dropped_lines,
+        damaged_backup_path: Some(damaged_path.display().to_string()),
+        message: format!(
+            "Repaired successor log: kept {} valid entries, quarantined {} damaged line(s) to {}",
+            verified.len(),
+            dropped_lines,
+            damaged_path.display()
+        ),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentVaultState {
@@ -298,9 +527,15 @@ pub struct AgentVaultState {
     pub observed_confirmed_tip: u64,
     pub next_receipt_seq: u64,
     pub backup_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_backup_at_unix: Option<u64>,
     pub closed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_tx: Option<PendingVaultSend>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past_roots: Vec<PastRootRecord>,
+    #[serde(default)]
+    pub past_root_scan_cursor: usize,
     pub history: Vec<VaultReceipt>,
 }
 
@@ -344,7 +579,14 @@ impl AgentVaultState {
 
         if let Some(base_hex) = &self.history_base_opening_hex {
             let base = decode_vault_opening("history_base_opening_hex", base_hex)?;
-            if base.program != initial_opening.program || base.rules != initial_opening.rules {
+            if base.program != initial_opening.program
+                || base.claim_authority != initial_opening.claim_authority
+                || base.recovery_authority != initial_opening.recovery_authority
+                || base.deadline != initial_opening.deadline
+                || base.claim_recipient != initial_opening.claim_recipient
+                || base.recovery_recipient != initial_opening.recovery_recipient
+                || base.rules != initial_opening.rules
+            {
                 return Err("history_base_opening_hex drifted from initial opening".to_string());
             }
         }
@@ -365,13 +607,33 @@ impl AgentVaultState {
             ));
         }
 
+        for pr in &self.past_roots {
+            let _ = resolve_past_root_opening(&initial_opening, pr)?;
+        }
+
         if let Some(pending) = &self.pending_tx {
             let intent_bytes = hex::decode(&pending.intent_hex)
                 .map_err(|_| "pending_tx.intent_hex is invalid hex".to_string())?;
             let intent = ObjectIntent::from_bytes(&intent_bytes)
                 .map_err(|e| format!("pending_tx.intent_hex invalid ObjectIntent: {e:?}"))?;
-            if opening_bytes(&intent.opening)? != opening_bytes(&current_opening)? {
-                return Err("pending_tx.intent_hex opening does not match current_opening_hex".to_string());
+            let expected_opening = if let Some(ref th) = pending.target_opening_hex {
+                let top = decode_vault_opening("pending_tx.target_opening_hex", th)?;
+                if top.program != initial_opening.program
+                    || top.claim_authority != initial_opening.claim_authority
+                    || top.recovery_authority != initial_opening.recovery_authority
+                    || top.deadline != initial_opening.deadline
+                    || top.claim_recipient != initial_opening.claim_recipient
+                    || top.recovery_recipient != initial_opening.recovery_recipient
+                    || top.rules != initial_opening.rules
+                {
+                    return Err("pending_tx.target_opening_hex drifted from vault policy".to_string());
+                }
+                top
+            } else {
+                current_opening.clone()
+            };
+            if opening_bytes(&intent.opening)? != opening_bytes(&expected_opening)? {
+                return Err("pending_tx.intent_hex opening does not match target/current opening".to_string());
             }
             let expected_txid = hex::encode(
                 hash_paged_spend(&intent.spend.pages)
@@ -398,7 +660,14 @@ impl AgentVaultState {
                 if next_op.root().to_bech32() != next_root {
                     return Err("pending_tx.next_root_address mismatch".to_string());
                 }
-                if next_op.program != initial_opening.program || next_op.rules != initial_opening.rules {
+                if next_op.program != initial_opening.program
+                    || next_op.claim_authority != initial_opening.claim_authority
+                    || next_op.recovery_authority != initial_opening.recovery_authority
+                    || next_op.deadline != initial_opening.deadline
+                    || next_op.claim_recipient != initial_opening.claim_recipient
+                    || next_op.recovery_recipient != initial_opening.recovery_recipient
+                    || next_op.rules != initial_opening.rules
+                {
                     return Err("pending_tx.next_opening_hex drifted from vault policy".to_string());
                 }
             }
@@ -421,6 +690,67 @@ impl AgentVaultState {
         } else {
             self.remaining_budget_micronoid
         }
+    }
+
+    pub fn past_root_opening(&self, rec: &PastRootRecord) -> Result<ObjectOpening, String> {
+        let initial_opening =
+            decode_vault_opening("initial_opening_hex", &self.initial_opening_hex)?;
+        resolve_past_root_opening(&initial_opening, rec)
+    }
+
+    pub fn past_root_opening_hex(&self, rec: &PastRootRecord) -> Result<String, String> {
+        opening_to_hex(&self.past_root_opening(rec)?)
+    }
+
+    /// Compact any legacy `opening_hex` past_roots entries into 32-char `state_hex` records.
+    pub fn compact_past_roots(&mut self) -> Result<(), String> {
+        if self
+            .past_roots
+            .iter()
+            .all(|r| r.opening_hex.is_none() && r.state_hex.is_some())
+        {
+            return Ok(());
+        }
+        let initial_opening =
+            decode_vault_opening("initial_opening_hex", &self.initial_opening_hex)?;
+        for rec in &mut self.past_roots {
+            let op = resolve_past_root_opening(&initial_opening, rec)?;
+            rec.state_hex = Some(hex::encode(op.state.0.to_be_bytes()));
+            rec.opening_hex = None;
+        }
+        Ok(())
+    }
+
+    pub fn record_past_root(
+        &mut self,
+        opening_hex: &str,
+        root_address: String,
+        retired_at_height: u64,
+        last_balance_micronoid: u64,
+    ) -> Result<(), String> {
+        let op = decode_vault_opening("record_past_root.opening_hex", opening_hex)?;
+        if op.root().to_bech32() != root_address {
+            return Err("record_past_root: root_address does not match opening_hex".to_string());
+        }
+        let state_hex = hex::encode(op.state.0.to_be_bytes());
+        if let Some(existing) = self
+            .past_roots
+            .iter_mut()
+            .find(|r| r.root_address == root_address)
+        {
+            existing.state_hex = Some(state_hex);
+            existing.opening_hex = None;
+            existing.last_balance_micronoid = last_balance_micronoid;
+            return Ok(());
+        }
+        self.past_roots.push(PastRootRecord {
+            state_hex: Some(state_hex),
+            opening_hex: None,
+            root_address,
+            retired_at_height,
+            last_balance_micronoid,
+        });
+        Ok(())
     }
 
     pub fn push_receipt(&mut self, receipt: VaultReceipt) {
@@ -611,8 +941,11 @@ mod tests {
             observed_confirmed_tip: 300_000,
             next_receipt_seq: 1,
             backup_seq: 0,
+            last_backup_at_unix: None,
             closed: false,
             pending_tx: None,
+            past_roots: Vec::new(),
+            past_root_scan_cursor: 0,
             history: Vec::new(),
         }
     }

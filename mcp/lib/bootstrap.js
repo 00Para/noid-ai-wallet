@@ -159,7 +159,7 @@ function createHeadlessStore({
   function loadSettings() {
     initDirs();
     if (!fs.existsSync(settingsPath)) {
-      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null };
+      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null, backupPassphraseFileRef: null };
     }
     try {
       const s = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
@@ -169,9 +169,13 @@ function createHeadlessStore({
           typeof s.activeVaultId === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(s.activeVaultId)
             ? s.activeVaultId
             : null,
+        backupPassphraseFileRef:
+          typeof s.backupPassphraseFileRef === "string" && s.backupPassphraseFileRef.trim()
+            ? path.resolve(s.backupPassphraseFileRef.trim())
+            : null,
       };
     } catch {
-      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null };
+      return { rpcUrls: ["http://127.0.0.1:9601"], activeVaultId: null, backupPassphraseFileRef: null };
     }
   }
 
@@ -194,6 +198,12 @@ function createHeadlessStore({
     ensureRpcFile(settings);
     const hotPassPath = hotPassFileFor(active);
     const autoBakPassPath = autoBackupPassFileFor(active);
+    const refBakPass =
+      typeof settings.backupPassphraseFileRef === "string" &&
+      settings.backupPassphraseFileRef.trim() &&
+      fs.existsSync(settings.backupPassphraseFileRef.trim())
+        ? path.resolve(settings.backupPassphraseFileRef.trim())
+        : null;
     const poolIds = [active];
 
     const resolvedCliSha256 =
@@ -215,7 +225,7 @@ function createHeadlessStore({
           spendingWalletPath: fs.existsSync(sw) ? sw : null,
           passphraseFile: fs.existsSync(hp) ? hp : null,
           backupPath: backupFile(id),
-          backupPassphraseFile: fs.existsSync(abp) ? abp : null,
+          backupPassphraseFile: fs.existsSync(abp) ? abp : id === active ? refBakPass : null,
         };
       }),
       spendingWalletPath: fs.existsSync(spendingWalletFile(active)) ? spendingWalletFile(active) : null,
@@ -223,7 +233,8 @@ function createHeadlessStore({
       rpcUrls: settings.rpcUrls || [],
       rpcFile: settings.rpcUrls && settings.rpcUrls.length > 0 ? rpcFilePath : null,
       backupPath: backupFile(active),
-      backupPassphraseFile: fs.existsSync(autoBakPassPath) ? autoBakPassPath : null,
+      backupOut: backupFile(active),
+      backupPassphraseFile: fs.existsSync(autoBakPassPath) ? autoBakPassPath : refBakPass,
       contractsDir,
       alertsConfigPath,
       approvalDir: approvalsDir,
@@ -246,7 +257,23 @@ function createHeadlessStore({
     if (rawNext && rawNext.activeVaultId !== null && rawNext.activeVaultId !== undefined && rawNext.activeVaultId !== "") {
       activeVaultId = validateVaultId(String(rawNext.activeVaultId));
     }
-    const clean = { rpcUrls, activeVaultId };
+    let backupPassphraseFileRef = null;
+    if (rawNext && rawNext.backupPassphraseFileRef !== undefined) {
+      backupPassphraseFileRef =
+        typeof rawNext.backupPassphraseFileRef === "string" && rawNext.backupPassphraseFileRef.trim()
+          ? path.resolve(rawNext.backupPassphraseFileRef.trim())
+          : null;
+    } else if (fs.existsSync(settingsPath)) {
+      try {
+        const prev = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+        if (typeof prev.backupPassphraseFileRef === "string" && prev.backupPassphraseFileRef.trim()) {
+          backupPassphraseFileRef = path.resolve(prev.backupPassphraseFileRef.trim());
+        }
+      } catch {
+        // ignore unreadable prior settings
+      }
+    }
+    const clean = { rpcUrls, activeVaultId, backupPassphraseFileRef };
     writeAtomic0600(settingsPath, JSON.stringify(clean, null, 2));
     writeAtomic0600(rpcFilePath, JSON.stringify(rpcUrls, null, 2));
     syncMcpHostConfig(clean);
@@ -353,6 +380,12 @@ function createHeadlessStore({
 
       const settings = loadSettings();
       settings.activeVaultId = vaultId;
+      if (req.backupPassphraseFileRef !== undefined) {
+        settings.backupPassphraseFileRef =
+          typeof req.backupPassphraseFileRef === "string" && req.backupPassphraseFileRef.trim()
+            ? path.resolve(req.backupPassphraseFileRef.trim())
+            : null;
+      }
       saveSettings(settings);
 
       return {

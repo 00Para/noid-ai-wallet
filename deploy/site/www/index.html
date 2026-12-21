@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NOID AI Wallet — Post-Quantum Parano1d L1 Spending-Limit Wallet for AI Agents</title>
-  <meta name="description" content="Post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for autonomous AI agents. Prompt-injection proof. Zero custodian. 12 MCP tools + no1dpay: x402.">
+  <meta name="description" content="Post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for autonomous AI agents. Limits what a misled agent or stolen hot key can spend. Zero custodian. 12 MCP tools + no1dpay: x402.">
   <meta property="og:title" content="NOID AI Wallet — L1 Guarded Wallets for AI Agents">
-  <meta property="og:description" content="Parano1d L1 consensus spending caps, trustless escrows, consensus subscriptions, and no1dpay: x402 invoices. Prompt-injection proof. Zero custodian.">
+  <meta property="og:description" content="Parano1d L1 consensus spending caps, trustless escrows, consensus subscriptions, and no1dpay: x402 invoices. Consensus-capped spending limits for AI agents. Zero custodian.">
   <meta property="og:image" content="https://no1dwallet.tech/assets/hero-vault.jpg">
   <meta property="og:url" content="https://no1dwallet.tech/">
   <meta property="og:type" content="website">
@@ -23,7 +23,7 @@
         <span class="wordmark-tag">L1 GUARD</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a href="#download">Download v1.0.2</a>
+        <a href="#download">Download v1.0.3</a>
         <a href="/SKILL.md">SKILL.md</a>
         <a href="/llms.txt">llms.txt</a>
         <a href="/.well-known/mcp/server.json">MCP Manifest</a>
@@ -45,7 +45,7 @@
           Give Claude, Cursor, OpenClaw, Antigravity, or headless bots real economic autonomy on Parano1d L1 — with hard per-period spending caps, untouchable reserve floors, trustless escrows, and fixed-rate subscriptions enforced directly by consensus.
         </p>
         <div class="cta-row">
-          <a class="btn-primary" href="https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.2" rel="noopener noreferrer">Download v1.0.2 (macOS) →</a>
+          <a class="btn-primary" href="https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.3" rel="noopener noreferrer">Download v1.0.3 (macOS) →</a>
           <a class="btn-ghost" href="/SKILL.md">Agent SKILL.md</a>
           <a class="btn-ghost" href="https://github.com/00Para/noid-ai-wallet" rel="noopener noreferrer">GitHub Source</a>
         </div>
@@ -102,7 +102,7 @@
               <a class="spec-v mono c-safe" href="/.well-known/mcp/server.json">https://no1dwallet.tech/.well-known/mcp/server.json</a>
             </div>
           </div>
-          <pre class="code-box">npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup \
+          <pre class="code-box">npx -y @00para/noid-ai-wallet-mcp@1.0.3 setup \
   --data-dir ~/.noid-agent \
   --recovery-key &lt;OWNER_COLD_O1_ADDRESS&gt; \
   --rpc https://rpc1.no1dwallet.tech \
@@ -163,7 +163,7 @@
         </div>
         <div class="feat">
           <div class="feat-k c-due">timelocked_vault</div>
-          <p>Paranoid Bunker locks funds until an exact block height with zero early exit — not even by the owner — paired with 0-second Master Panic.</p>
+          <p>Paranoid Bunker locks funds until an exact block height with zero early exit — not even by the owner — paired with Master Panic hot-session wipe &amp; freeze.</p>
         </div>
         <div class="feat">
           <div class="feat-k c-safe">refundable_payment</div>
@@ -178,42 +178,34 @@
 
     <section class="panel mt-4" id="download">
       <div class="panel-head">
-        <h2>Download &amp; Verify NOID AI Wallet v1.0.2</h2>
+        <h2>Download &amp; Verify NOID AI Wallet v1.0.3</h2>
         <span class="chip chip-safe">OPEN SOURCE · MIT</span>
       </div>
       <div class="panel-body">
         <div class="spec-list">
           <div class="spec-row">
             <span class="spec-k">GitHub Release</span>
-            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.2" rel="noopener noreferrer">github.com/00Para/noid-ai-wallet/releases/tag/v1.0.2</a>
+            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.3" rel="noopener noreferrer">github.com/00Para/noid-ai-wallet/releases/tag/v1.0.3</a>
           </div>
           <div class="spec-row">
             <span class="spec-k">macOS Apple Silicon (.dmg)</span>
-            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/download/v1.0.2/NOID.AI.Wallet-1.0.2-arm64.dmg" rel="noopener noreferrer">NOID AI Wallet-1.0.2-arm64.dmg</a>
-          </div>
-          <div class="spec-row">
-            <span class="spec-k">macOS .dmg SHA-256</span>
-            <span class="spec-v mono">d3958f723e5127835c47727824dbcb6f31bfd4c7cd326f5bbba23b6d7bcdcdbb</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-k">macOS .zip SHA-256</span>
-            <span class="spec-v mono">e9eff993aa6d07b3ee0b4ae176cef4057a58bb66aaafbed04dcfca6178960b9b</span>
+            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/download/v1.0.3/NOID.AI.Wallet-1.0.3-arm64.dmg" rel="noopener noreferrer">NOID AI Wallet-1.0.3-arm64.dmg</a>
           </div>
           <div class="spec-row">
             <span class="spec-k">Windows x64 (.exe)</span>
-            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/download/v1.0.2/NOID.AI.Wallet-Setup-1.0.2-x64.exe" rel="noopener noreferrer">NOID.AI.Wallet-Setup-1.0.2-x64.exe</a>
+            <a class="spec-v mono c-safe" href="https://github.com/00Para/noid-ai-wallet/releases/download/v1.0.3/NOID.AI.Wallet-Setup-1.0.3-x64.exe" rel="noopener noreferrer">NOID.AI.Wallet-Setup-1.0.3-x64.exe</a>
           </div>
           <div class="spec-row">
-            <span class="spec-k">Windows .exe SHA-256</span>
-            <span class="spec-v mono">104b1a7c78ac3fb75c052316126993a7f6b4d52caf67b030e9a94fb14a9ed062</span>
+            <span class="spec-k">Release SHA-256 Checksums</span>
+            <a class="spec-v mono" href="https://github.com/00Para/noid-ai-wallet/releases/tag/v1.0.3" rel="noopener noreferrer">See SHA256SUMS.txt on GitHub Release v1.0.3</a>
           </div>
           <div class="spec-row">
             <span class="spec-k">Linux / Source Build</span>
             <a class="spec-v mono" href="https://github.com/00Para/noid-ai-wallet" rel="noopener noreferrer">github.com/00Para/noid-ai-wallet (Rust + Node 20+)</a>
           </div>
         </div>
-        <pre class="code-box">shasum -a 256 "NOID AI Wallet-1.0.2-arm64.dmg"
-# Expected: d3958f723e5127835c47727824dbcb6f31bfd4c7cd326f5bbba23b6d7bcdcdbb</pre>
+        <pre class="code-box">shasum -a 256 "NOID AI Wallet-1.0.3-arm64.dmg"
+# Compare against SHA256SUMS.txt attached to the v1.0.3 GitHub Release</pre>
       </div>
     </section>
   </main>

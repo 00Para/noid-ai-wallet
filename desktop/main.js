@@ -1,6 +1,6 @@
 "use strict";
 /**
- * Hardened Electron Main Process for NOID AI Wallet (v1.0.0).
+ * Hardened Electron Main Process for NOID AI Wallet (v1.0.3).
  *
  * Security invariants:
  * - Private `no1d://app/` scheme serving ONLY an explicit static file allowlist from `desktop/ui/`.
@@ -190,10 +190,20 @@ if (process.argv.includes("--self-test")) {
     );
     app.exit(0);
   });
+} else if (!IS_UI_SMOKE && !app.requestSingleInstanceLock()) {
+  // L-8: Prevent two Desktop instances from running simultaneously and both polling Telegram.
+  app.quit();
 } else {
   const guard = createGuard(electron);
   let mainWin = null;
   let sheetWin = null;
+
+  app.on("second-instance", () => {
+    if (mainWin && !mainWin.isDestroyed()) {
+      if (mainWin.isMinimized()) mainWin.restore();
+      mainWin.focus();
+    }
+  });
 
   app.whenReady().then(() => {
     guard.install();
@@ -336,6 +346,7 @@ if (process.argv.includes("--self-test")) {
     // Background Telegram 1-tap /freeze & /approve polling (every 6s when alerts enabled; non-fatal).
     // H-3: Strict in-flight mutex prevents overlapping getUpdates races.
     if (!IS_UI_SMOKE) {
+      bridge.markTelegramPollerActive();
       let telegramPollInFlight = false;
       setInterval(() => {
         if (telegramPollInFlight) return;
@@ -392,7 +403,7 @@ if (process.argv.includes("--self-test")) {
       if (sheetWin && !sheetWin.isDestroyed()) {
         sheetWin.close();
       }
-      sheetWin = new BrowserWindow({
+      const win = new BrowserWindow({
         width: 820,
         height: 980,
         backgroundColor: "#ffffff",
@@ -410,14 +421,20 @@ if (process.argv.includes("--self-test")) {
           spellcheck: false,
         },
       });
-      guard.apply(sheetWin.webContents, {
+      sheetWin = win;
+      // L-8: Guard recovery-sheet cleanup by comparing window reference before nulling.
+      win.on("closed", () => {
+        if (sheetWin === win) sheetWin = null;
+      });
+      guard.apply(win.webContents, {
         allowedOrigin: APP_ORIGIN,
         pageUrl: SHEET_PAGE_URL,
         allowDevtools: false,
       });
-      await sheetWin.loadURL(SHEET_PAGE_URL);
+      await win.loadURL(SHEET_PAGE_URL);
+      if (sheetWin !== win || win.isDestroyed()) return { ok: false };
       const st = state.status;
-      sheetWin.webContents.send("recovery-sheet:data", {
+      win.webContents.send("recovery-sheet:data", {
         vaultId: st.vault_id,
         label: st.label,
         depositAddress: st.current_root_address,
@@ -426,9 +443,6 @@ if (process.argv.includes("--self-test")) {
         recoverAt: st.recover_at,
         periodBudgetNoid: st.period_budget_noid,
         reserveFloorNoid: st.reserve_floor_noid,
-      });
-      sheetWin.on("closed", () => {
-        sheetWin = null;
       });
       return { ok: true };
     });

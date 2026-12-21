@@ -43,6 +43,8 @@ function validateInvoiceAddress(raw) {
   return raw;
 }
 
+const FORBIDDEN_UNICODE_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u2028\u2029]|\p{Cf}/u;
+
 function validateInvoiceMemo(raw) {
   if (raw === undefined || raw === null || raw === "") return "";
   if (typeof raw !== "string") {
@@ -56,6 +58,9 @@ function validateInvoiceMemo(raw) {
     if (code < 0x20 || code === 0x7f) {
       throw new Error("Invoice memo contains forbidden control characters");
     }
+  }
+  if (FORBIDDEN_UNICODE_FORMAT_RE.test(raw)) {
+    throw new Error("Invoice memo contains forbidden invisible, bidirectional, or line-separator characters");
   }
   return raw;
 }

@@ -31,14 +31,31 @@ const MAX_MEMO_LEN = 128;
 
 function sanitizeForLlm(msg) {
   let s = String(msg || "Operation failed");
-  // Redact URLs and filesystem paths (including macOS/Windows paths containing spaces).
+  // Redact URLs and filesystem paths (including macOS/Windows/Linux system paths and spaces).
   s = s.replace(/https?:\/\/[^\s"'<>]+/gi, "<redacted-rpc>");
   s = s.replace(
-    /(?:\/(?:Users|home|tmp|var|private|opt|Volumes|etc)\/[^\n\r"'<>:;]+|[A-Za-z]:\\[^\n\r"'<>:;]+)/g,
+    /(?:\/(?:Users|home|tmp|var|private|opt|Volumes|etc|root|data|srv|mnt|usr)\/[^\n\r"'<>:;]+|[A-Za-z]:\\[^\n\r"'<>:;]+)/g,
     "<redacted-path>"
   );
   s = s.replace(/[\x00-\x1f\x7f]/g, " ").trim();
   return s.slice(0, 320);
+}
+
+function formatCliMessageForLlm(msg, blockCode = "") {
+  const rawMsg = String(msg || "");
+  const rawCode = String(blockCode || "");
+  if (
+    /multi[-_]?utxo/i.test(rawCode) ||
+    /holds\s+\d+\s+live\s+utxos?/i.test(rawMsg) ||
+    /--allow-multi-utxo/i.test(rawMsg) ||
+    /multi[-_]?utxo/i.test(rawMsg) ||
+    /multiple\s+(?:live\s+)?utxos?/i.test(rawMsg) ||
+    /more\s+than\s+one\s+utxo/i.test(rawMsg) ||
+    /multiple\s+deposits/i.test(rawMsg)
+  ) {
+    return "Multiple UTXOs share this vault address. Confirm multi-UTXO spending in the Desktop app policy settings (Allow Multi-UTXO Spend) or pass --allow-multi-utxo on the CLI.";
+  }
+  return sanitizeForLlm(msg);
 }
 
 function validateAddressBasic(raw) {
@@ -56,6 +73,8 @@ function validateAddressBasic(raw) {
   return trimmed;
 }
 
+const FORBIDDEN_UNICODE_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u2028\u2029]|\p{Cf}/u;
+
 function validateMemoBasic(raw) {
   if (raw === undefined || raw === null) return "";
   if (typeof raw !== "string") throw new Error("memo must be a string");
@@ -64,6 +83,9 @@ function validateMemoBasic(raw) {
   }
   if (/[\x00-\x1f\x7f]/.test(raw)) {
     throw new Error("memo must not contain control characters or newlines");
+  }
+  if (FORBIDDEN_UNICODE_FORMAT_RE.test(raw)) {
+    throw new Error("memo must not contain invisible, bidirectional, or line-separator characters");
   }
   return raw;
 }
@@ -181,7 +203,16 @@ function loadHostConfig(configPath, opts = {}) {
     passphraseFile: cfg.passphraseFile ? path.resolve(cfg.passphraseFile) : null,
     rpcUrls: rpcs,
     rpcFile: cfg.rpcFile ? path.resolve(cfg.rpcFile) : null,
-    backupPath: cfg.backupPath ? path.resolve(cfg.backupPath) : null,
+    backupPath: cfg.backupPath
+      ? path.resolve(cfg.backupPath)
+      : cfg.backupOut
+      ? path.resolve(cfg.backupOut)
+      : null,
+    backupOut: cfg.backupOut
+      ? path.resolve(cfg.backupOut)
+      : cfg.backupPath
+      ? path.resolve(cfg.backupPath)
+      : null,
     backupPassphraseFile: cfg.backupPassphraseFile ? path.resolve(cfg.backupPassphraseFile) : null,
     contractsDir: cfg.contractsDir ? path.resolve(cfg.contractsDir) : path.join(path.dirname(path.resolve(cfg.vaultPath)), "..", "contracts"),
     alertsConfigPath: cfg.alertsConfigPath ? path.resolve(cfg.alertsConfigPath) : null,
@@ -300,13 +331,171 @@ function createHostDaemon(config, deps = {}) {
   }
 
   function enforceContractCountLimit(dir) {
-    const count = fs
-      .readdirSync(dir)
-      .filter((n) => n.endsWith(".escrow.json") || n.endsWith(".sub.json")).length;
+    let count = 0;
+    for (const n of fs.readdirSync(dir)) {
+      if (!n.endsWith(".escrow.json") && !n.endsWith(".sub.json")) continue;
+      // M-7: Count only active (non-closed) contracts toward the per-vault limit.
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8"));
+        if (raw && raw.closed === true) continue;
+      } catch {
+        // Conservatively count unreadable/corrupt contract files.
+      }
+      count++;
+    }
     if (count >= MAX_CONTRACTS_PER_VAULT) {
       throw new Error(
         `Contract limit reached for this vault (max ${MAX_CONTRACTS_PER_VAULT} active contracts).`
       );
+    }
+  }
+
+  function writeJsonAtomic0600(filePath, obj) {
+    ensurePrivateDir(path.dirname(filePath));
+    const tmp = `${filePath}.tmp-${crypto.randomBytes(8).toString("hex")}`;
+    const data = Buffer.from(JSON.stringify(obj, null, 2), "utf8");
+    const flags =
+      fs.constants.O_WRONLY |
+      fs.constants.O_CREAT |
+      fs.constants.O_EXCL |
+      (fs.constants.O_NOFOLLOW || 0);
+    const fd = fs.openSync(tmp, flags, 0o600);
+    try {
+      fs.writeSync(fd, data, 0, data.length);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, filePath);
+  }
+
+  const UNCERTAIN_ERR_RE =
+    /uncertain|timeout|timed out|killed|sigterm|sigkill|econn|ehostunreach|epipe|socket hang up|50[0234]|bad gateway|gateway|upstream|malformed json|aborted|non-200|status 5/i;
+  const PROVEN_PRE_BROADCAST_RE =
+    /\bnot sent\b|\bpre-broadcast\b|\bdry[_ -]?run\b|\bpolicy refusal\b|\blocal validation\b|\bno parano1d rpc\b|\bsigner is not configured\b|\bblocked_frozen\b|\bvault is (?:currently )?frozen\b|\bbefore submit\b|\bfreeze marker\b|\bhuman approval\b/i;
+
+  function isProvenPreBroadcastError(err) {
+    const msg = String((err && err.message) || err || "");
+    if (!msg || UNCERTAIN_ERR_RE.test(msg)) return false;
+    return PROVEN_PRE_BROADCAST_RE.test(msg);
+  }
+
+  function isProvenPreBroadcastResult(res) {
+    if (!res || typeof res !== "object") return false;
+    const status = String(res.status || "");
+    const blockCode = String(res.block_code || "");
+    const msg = String(res.message || "");
+    if (UNCERTAIN_ERR_RE.test(msg) || UNCERTAIN_ERR_RE.test(status) || UNCERTAIN_ERR_RE.test(blockCode)) {
+      return false;
+    }
+    if (
+      status === "approval_required" ||
+      status === "approval_expired" ||
+      status === "approval_rejected" ||
+      status === "blocked_policy" ||
+      status === "blocked_l1" ||
+      status === "blocked_frozen" ||
+      status === "dry_run_rejected" ||
+      blockCode.startsWith("blocked_") ||
+      blockCode.startsWith("approval_")
+    ) {
+      return true;
+    }
+    return PROVEN_PRE_BROADCAST_RE.test(msg);
+  }
+
+  function markContractFundingUncertain(contractPath, errOrCode) {
+    let existing = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(contractPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existing = parsed;
+      }
+    } catch {
+      // Keep minimal uncertain marker if existing file cannot be parsed.
+    }
+    const rawMsg =
+      errOrCode && typeof errOrCode === "object" && "message" in errOrCode
+        ? errOrCode.message
+        : errOrCode;
+    const updated = {
+      ...existing,
+      funding_uncertain: true,
+      funding_attempted_at: new Date().toISOString(),
+    };
+    if (rawMsg !== null && rawMsg !== undefined && String(rawMsg).trim() !== "") {
+      updated.funding_error = sanitizeForLlm(String(rawMsg));
+    } else {
+      delete updated.funding_error;
+    }
+    try {
+      writeJsonAtomic0600(contractPath, updated);
+    } catch {
+      // Never swallow the caller's original broadcast error.
+    }
+    return updated;
+  }
+
+  function readUncertainContractMeta(contractPath) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(contractPath, "utf8"));
+      if (parsed && parsed.funding_uncertain === true) {
+        return {
+          funding_uncertain: true,
+          funding_error: parsed.funding_error || "broadcast_uncertain",
+          funding_attempted_at: parsed.funding_attempted_at || null,
+          escrow_id: parsed.escrow_id || null,
+          sub_id: parsed.sub_id || null,
+          closed: Boolean(parsed.closed),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  function clearContractFundingUncertain(contractPath, { closed = false } = {}) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(contractPath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      if (parsed.funding_uncertain !== true) return;
+      const next = { ...parsed };
+      delete next.funding_uncertain;
+      delete next.funding_error;
+      next.funding_reconciled_at = new Date().toISOString();
+      if (closed) next.closed = true;
+      writeJsonAtomic0600(contractPath, next);
+    } catch {
+      // ignore non-fatal reconciliation write error
+    }
+  }
+
+  async function reconcileUncertainContracts(dir) {
+    if (!fs.existsSync(dir)) return;
+    const hasRpc = Boolean(config.rpcFile || (config.rpcUrls && config.rpcUrls.length > 0));
+    if (!hasRpc) return;
+    for (const name of fs.readdirSync(dir)) {
+      const isEscrow = name.endsWith(".escrow.json");
+      const isSub = name.endsWith(".sub.json");
+      if (!isEscrow && !isSub) continue;
+      const fp = path.join(dir, name);
+      if (!readUncertainContractMeta(fp)) continue;
+      try {
+        const st = await runCli(config.cliPath, [
+          isEscrow ? "escrow" : "sub",
+          "status",
+          isEscrow ? "--escrow" : "--sub",
+          fp,
+          ...rpcFlags(),
+        ]);
+        const bal = BigInt(st && st.balance_micronoid != null ? st.balance_micronoid : 0);
+        if (bal > 0n || (st && st.closed === true)) {
+          clearContractFundingUncertain(fp, { closed: Boolean(st && st.closed) });
+        }
+      } catch {
+        // Keep funding_uncertain intact until status can be verified.
+      }
     }
   }
 
@@ -455,6 +644,12 @@ function createHostDaemon(config, deps = {}) {
       busy: Boolean(raw.busy),
       frozen: Boolean(raw.frozen),
       closed: Boolean(raw.closed),
+      finality_target: Number(raw.finality_depth || 18),
+      stranded_past_balance_noid:
+        raw.stranded_past_balance_micronoid != null
+          ? formatMicroToNoid(raw.stranded_past_balance_micronoid)
+          : "0",
+      stranded_roots: Array.isArray(raw.stranded_roots) ? raw.stranded_roots : [],
       pending_tx: raw.pending_tx
         ? {
             kind: raw.pending_tx.kind,
@@ -466,6 +661,14 @@ function createHostDaemon(config, deps = {}) {
           }
         : null,
     };
+
+    if (hasRpc) {
+      try {
+        await reconcileUncertainContracts(contractsRoot(raw.vault_id));
+      } catch {
+        // non-fatal reconciliation check
+      }
+    }
 
     if (config.shardPaths && config.shardPaths.length > 1) {
       const shardArgs = ["shards", "--tip", String(raw.current_tip || 0)];
@@ -525,7 +728,12 @@ function createHostDaemon(config, deps = {}) {
       ...contractFlags,
       ...rpcFlags(),
     ];
-    const dryRes = await runCli(config.cliPath, dryArgs);
+    let dryRes;
+    try {
+      dryRes = await runCli(config.cliPath, dryArgs);
+    } catch (err) {
+      throw new Error(formatCliMessageForLlm(err && err.message));
+    }
 
     let humanApproved = false;
     if (!dryRes.ok && dryRes.status === "approval_required") {
@@ -585,6 +793,7 @@ function createHostDaemon(config, deps = {}) {
       }
       humanApproved = true;
     } else if (!dryRes.ok) {
+      const cleanDetail = formatCliMessageForLlm(dryRes.message || "Blocked by guardrail", dryRes.block_code);
       notify({
         type: "blocked_attack",
         vault_id: shard.vaultId,
@@ -592,14 +801,14 @@ function createHostDaemon(config, deps = {}) {
         tripwire_triggered: Boolean(dryRes.tripwire_triggered),
         to: (_contractContext && _contractContext.counterparty) || cleanTo,
         amount_noid: formatMicroToNoid(amountMicro),
-        detail: sanitizeForLlm(dryRes.message || "Blocked by guardrail"),
+        detail: cleanDetail,
       });
       return {
         ok: false,
         status: dryRes.status || "blocked",
         block_code: dryRes.block_code || "blocked",
         tripwire_triggered: Boolean(dryRes.tripwire_triggered),
-        message: sanitizeForLlm(dryRes.message || "Payment rejected by vault guardrail"),
+        message: formatCliMessageForLlm(dryRes.message || "Payment rejected by vault guardrail", dryRes.block_code),
         to: (_contractContext && _contractContext.counterparty) || cleanTo,
         amount_noid: formatMicroToNoid(amountMicro),
       };
@@ -626,7 +835,12 @@ function createHostDaemon(config, deps = {}) {
     ];
     if (humanApproved) liveArgs.push("--human-approved");
 
-    const liveRes = await runCli(config.cliPath, liveArgs);
+    let liveRes;
+    try {
+      liveRes = await runCli(config.cliPath, liveArgs);
+    } catch (err) {
+      throw new Error(formatCliMessageForLlm(err && err.message));
+    }
     const out = {
       ok: Boolean(liveRes.ok),
       vault_id: shard.vaultId,
@@ -640,7 +854,7 @@ function createHostDaemon(config, deps = {}) {
       remaining_budget_after_noid: formatMicroToNoid(liveRes.remaining_budget_after_micronoid || 0),
       balance_after_noid: formatMicroToNoid(liveRes.balance_after_micronoid || 0),
       next_reset_height: liveRes.next_reset_height,
-      message: sanitizeForLlm(liveRes.message || ""),
+      message: formatCliMessageForLlm(liveRes.message || "", liveRes.block_code),
     };
     if (out.ok) {
       notify({
@@ -746,18 +960,27 @@ function createHostDaemon(config, deps = {}) {
         }
       );
     } catch (err) {
-      try {
-        fs.unlinkSync(escrowPath);
-      } catch {
-        // ignore
+      // H-3: Only unlink when the error explicitly proves nothing was broadcast.
+      if (isProvenPreBroadcastError(err)) {
+        try {
+          fs.unlinkSync(escrowPath);
+        } catch {
+          // ignore
+        }
+      } else {
+        markContractFundingUncertain(escrowPath, err);
       }
       throw err;
     }
     if (!funded.ok) {
-      try {
-        fs.unlinkSync(escrowPath);
-      } catch {
-        // ignore
+      if (isProvenPreBroadcastResult(funded)) {
+        try {
+          fs.unlinkSync(escrowPath);
+        } catch {
+          // ignore
+        }
+      } else {
+        markContractFundingUncertain(escrowPath, funded.block_code || funded.message || funded.status);
       }
       return funded;
     }
@@ -853,10 +1076,13 @@ function createHostDaemon(config, deps = {}) {
       "refund",
       "--escrow",
       escrowPath,
+      "--vault",
+      config.vaultPath,
       "--wallet",
       config.spendingWalletPath,
       "--passphrase-file",
       config.passphraseFile,
+      ...backupFlags(),
       ...rpcFlags(),
     ]);
     return {
@@ -964,18 +1190,27 @@ function createHostDaemon(config, deps = {}) {
         }
       );
     } catch (err) {
-      try {
-        fs.unlinkSync(subPath);
-      } catch {
-        // ignore
+      // H-3: Only unlink when the error explicitly proves nothing was broadcast.
+      if (isProvenPreBroadcastError(err)) {
+        try {
+          fs.unlinkSync(subPath);
+        } catch {
+          // ignore
+        }
+      } else {
+        markContractFundingUncertain(subPath, err);
       }
       throw err;
     }
     if (!funded.ok) {
-      try {
-        fs.unlinkSync(subPath);
-      } catch {
-        // ignore
+      if (isProvenPreBroadcastResult(funded)) {
+        try {
+          fs.unlinkSync(subPath);
+        } catch {
+          // ignore
+        }
+      } else {
+        markContractFundingUncertain(subPath, funded.block_code || funded.message || funded.status);
       }
       return funded;
     }
@@ -1073,10 +1308,13 @@ function createHostDaemon(config, deps = {}) {
       "cancel",
       "--sub",
       subPath,
+      "--vault",
+      config.vaultPath,
       "--wallet",
       config.spendingWalletPath,
       "--passphrase-file",
       config.passphraseFile,
+      ...backupFlags(),
       ...rpcFlags(),
     ]);
     return {
@@ -1098,9 +1336,15 @@ function createHostDaemon(config, deps = {}) {
       const fp = path.join(dir, name);
       if (name.endsWith(".escrow.json")) {
         const base = name.slice(0, -".escrow.json".length);
+        const uncertain = readUncertainContractMeta(fp);
         try {
           safeContractId(base);
           const st = await runCli(config.cliPath, ["escrow", "status", "--escrow", fp, ...rpcFlags()]);
+          const balMicro = BigInt(st && st.balance_micronoid != null ? st.balance_micronoid : 0);
+          if (uncertain && (balMicro > 0n || st.closed === true)) {
+            clearContractFundingUncertain(fp, { closed: Boolean(st.closed) });
+          }
+          const stillUncertain = uncertain && balMicro === 0n && !st.closed;
           escrows.push({
             escrow_id: st.escrow_id,
             memo: st.memo,
@@ -1109,17 +1353,39 @@ function createHostDaemon(config, deps = {}) {
             expiry_height: st.expiry_height,
             blocks_until_refund: st.blocks_until_refund,
             can_refund_now: st.can_refund_now,
-            status: st.status_label,
+            status: stillUncertain ? "funding_uncertain" : st.status_label,
             closed: st.closed,
+            ...(stillUncertain
+              ? {
+                  funding_uncertain: true,
+                  funding_error: uncertain.funding_error,
+                  funding_attempted_at: uncertain.funding_attempted_at,
+                }
+              : {}),
           });
         } catch {
-          // skip unreadable
+          if (uncertain) {
+            escrows.push({
+              escrow_id: uncertain.escrow_id || base,
+              status: "funding_uncertain",
+              closed: uncertain.closed,
+              funding_uncertain: true,
+              funding_error: uncertain.funding_error,
+              funding_attempted_at: uncertain.funding_attempted_at,
+            });
+          }
         }
       } else if (name.endsWith(".sub.json")) {
         const base = name.slice(0, -".sub.json".length);
+        const uncertain = readUncertainContractMeta(fp);
         try {
           safeContractId(base);
           const st = await runCli(config.cliPath, ["sub", "status", "--sub", fp, ...rpcFlags()]);
+          const balMicro = BigInt(st && st.balance_micronoid != null ? st.balance_micronoid : 0);
+          if (uncertain && (balMicro > 0n || st.closed === true)) {
+            clearContractFundingUncertain(fp, { closed: Boolean(st.closed) });
+          }
+          const stillUncertain = uncertain && balMicro === 0n && !st.closed;
           subscriptions.push({
             sub_id: st.sub_id,
             label: st.label,
@@ -1131,9 +1397,25 @@ function createHostDaemon(config, deps = {}) {
             recover_at: st.recover_at,
             can_cancel_now: st.can_cancel_now,
             closed: st.closed,
+            ...(stillUncertain
+              ? {
+                  funding_uncertain: true,
+                  funding_error: uncertain.funding_error,
+                  funding_attempted_at: uncertain.funding_attempted_at,
+                }
+              : {}),
           });
         } catch {
-          // skip unreadable
+          if (uncertain) {
+            subscriptions.push({
+              sub_id: uncertain.sub_id || base,
+              status: "funding_uncertain",
+              closed: uncertain.closed,
+              funding_uncertain: true,
+              funding_error: uncertain.funding_error,
+              funding_attempted_at: uncertain.funding_attempted_at,
+            });
+          }
         }
       }
     }
@@ -1297,10 +1579,13 @@ function createHostDaemon(config, deps = {}) {
       "claim",
       "--escrow",
       escrowPath,
+      "--vault",
+      config.vaultPath,
       "--wallet",
       config.spendingWalletPath,
       "--passphrase-file",
       config.passphraseFile,
+      ...backupFlags(),
       ...rpcFlags(),
     ]);
     return {
@@ -1377,10 +1662,13 @@ function createHostDaemon(config, deps = {}) {
       "pull",
       "--sub",
       subPath,
+      "--vault",
+      config.vaultPath,
       "--wallet",
       config.spendingWalletPath,
       "--passphrase-file",
       config.passphraseFile,
+      ...backupFlags(),
       ...rpcFlags(),
     ]);
     return {

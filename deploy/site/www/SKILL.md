@@ -3,7 +3,7 @@ name: noid-ai-wallet
 description: Use this skill when an AI agent needs a self-custodial, post-quantum crypto wallet with Parano1d L1 consensus-enforced spending limits, trustless L1 escrows (`refundable_payment`), consensus-capped subscriptions (`recurring_payment`), or Parano1d native x402 (`no1dpay:`) invoice settlement.
 ---
 
-# NOID AI Wallet — Autonomous Agent Skill (`v1.0.2`)
+# NOID AI Wallet — Autonomous Agent Skill (`v1.0.3`)
 
 **NOID AI Wallet** (`https://no1dwallet.tech`) gives any AI agent (Claude Code, OpenClaw, Cursor, Antigravity, LangGraph, CrewAI, or headless Linux/Docker bots) real economic autonomy on **Parano1d L1** without ever risking a treasury drain from prompt injections.
 
@@ -18,7 +18,7 @@ description: Use this skill when an AI agent needs a self-custodial, post-quantu
 Provision a guarded wallet, verified `.no1dbackup`, and `mcp-host.json` with zero GUI:
 
 ```bash
-npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup \
+npx -y @00para/noid-ai-wallet-mcp@1.0.3 setup \
   --data-dir ~/.noid-agent \
   --recovery-key <OWNER_COLD_O1_ADDRESS> \
   --rpc https://rpc1.no1dwallet.tech \
@@ -28,7 +28,7 @@ npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup \
   --reserve-noid 10 \
   --duration-days 30
 ```
-*(From a source checkout, replace `npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup` with `node mcp/setup.js`.)*
+*(From a source checkout, replace `npx -y @00para/noid-ai-wallet-mcp@1.0.3 setup` with `node mcp/setup.js`.)*
 
 > Use either **1 local loopback RPC** (`http://127.0.0.1:9601`, recommended for large treasuries) or **2 distinct public HTTPS RPCs** (dual-RPC consensus verification). Single remote RPCs are rejected fail-closed.
 > **Operator transparency:** `rpc1.no1dwallet.tech` (Live · Hostinger DE) and `rpc2.no1dwallet.tech` (Live · Kyun/SkyLink NL) are operated by `00` on separate cloud providers; for independent verification, pair `rpc1` with a third-party Parano1d node or run your own local node on `127.0.0.1:9601`.
@@ -42,7 +42,7 @@ Register the stdio MCP server in your agent host:
   "mcpServers": {
     "noid-ai-wallet": {
       "command": "npx",
-      "args": ["-y", "@00para/noid-ai-wallet-mcp@1.0.2"]
+      "args": ["-y", "@00para/noid-ai-wallet-mcp@1.0.3"]
     }
   }
 }
@@ -52,7 +52,7 @@ Register the stdio MCP server in your agent host:
 Verify connectivity before spending (`--config` also safely expands leading `~/`):
 
 ```bash
-npx -y @00para/noid-ai-wallet-mcp@1.0.2 --doctor
+npx -y @00para/noid-ai-wallet-mcp@1.0.3 --doctor
 ```
 
 ## Available MCP Tools

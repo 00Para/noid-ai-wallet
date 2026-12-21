@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contracts::{EscrowState, SubscriptionState};
 use crate::fs_hardening::{
-    read_regular_file_bounded, system_now_unix, write_atomic_0600,
+    read_regular_file_bounded, read_regular_file_tail_bounded, system_now_unix, write_atomic_0600,
 };
 use crate::policy::HostPolicy;
 use crate::secret::{
@@ -33,6 +33,9 @@ pub const BACKUP_INNER_VERSION: u32 = 1;
 pub const BACKUP_INNER_KIND: &str = "no1d-agent-vault-backup";
 pub const MAX_BACKUP_OUTER_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_BACKUP_PLAIN_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_BACKUP_AUDIT_TAIL_BYTES: usize = 256 * 1024;
+pub const MAX_BACKUP_SUCCESSOR_TAIL_BYTES: usize = 256 * 1024;
+pub const MAX_BACKUP_VAULT_HISTORY: usize = 32;
 
 const ALLOWED_BACKUP_NAMES: [&str; 4] = [
     "vault.json",
@@ -40,7 +43,28 @@ const ALLOWED_BACKUP_NAMES: [&str; 4] = [
     "policy.json",
     "audit.jsonl",
 ];
-const MAX_BUNDLED_CONTRACTS: usize = 64;
+const MAX_BUNDLED_CONTRACTS: usize = 256;
+
+fn read_jsonl_tail_for_backup(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let (raw, truncated) = read_regular_file_tail_bounded(path, max_bytes, true)?;
+    let slice = if truncated {
+        match raw.iter().position(|&b| b == b'\n') {
+            Some(pos) => &raw[pos + 1..],
+            None => &[],
+        }
+    } else {
+        raw.as_slice()
+    };
+    let text = String::from_utf8_lossy(slice);
+    let mut cleaned = Vec::with_capacity(slice.len());
+    for line in text.lines() {
+        if !line.trim().is_empty() {
+            cleaned.extend_from_slice(line.as_bytes());
+            cleaned.push(b'\n');
+        }
+    }
+    Ok(cleaned)
+}
 
 fn contracts_dir_for_vault(vault_path: &Path, vault_id: &str) -> PathBuf {
     let parent = vault_path.parent().unwrap_or_else(|| Path::new("."));
@@ -72,12 +96,140 @@ fn validate_contract_backup_name(name: &str) -> Option<&str> {
     None
 }
 
+const B64_TABLE: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(B64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(B64_TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn b64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err("invalid base64 length".to_string());
+    }
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let total_chunks = bytes.len() / 4;
+    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == total_chunks;
+        let v0 = b64_val(chunk[0]).ok_or_else(|| "invalid base64 character".to_string())?;
+        let v1 = b64_val(chunk[1]).ok_or_else(|| "invalid base64 character".to_string())?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if (pad2 || pad3) && !is_last {
+            return Err("unexpected base64 padding".to_string());
+        }
+        if pad2 && !pad3 {
+            return Err("invalid base64 padding".to_string());
+        }
+        let v2 = if pad2 {
+            0
+        } else {
+            b64_val(chunk[2]).ok_or_else(|| "invalid base64 character".to_string())?
+        };
+        let v3 = if pad3 {
+            0
+        } else {
+            b64_val(chunk[3]).ok_or_else(|| "invalid base64 character".to_string())?
+        };
+        out.push((v0 << 2) | (v1 >> 4));
+        if !pad2 {
+            out.push(((v1 & 0x0f) << 4) | (v2 >> 2));
+        } else if (v1 & 0x0f) != 0 {
+            return Err("non-canonical base64 padding bits".to_string());
+        }
+        if !pad3 {
+            out.push(((v2 & 0x03) << 6) | v3);
+        } else if !pad2 && (v2 & 0x03) != 0 {
+            return Err("non-canonical base64 padding bits".to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn trim_jsonl_tail_bytes(raw: &[u8], max_bytes: usize) -> Vec<u8> {
+    if max_bytes == 0 || raw.is_empty() {
+        return Vec::new();
+    }
+    if raw.len() <= max_bytes {
+        return raw.to_vec();
+    }
+    let start = raw.len() - max_bytes;
+    let slice = &raw[start..];
+    match slice.iter().position(|&b| b == b'\n') {
+        Some(pos) => slice[pos + 1..].to_vec(),
+        None => Vec::new(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupFileEntry {
     pub name: String,
     pub sha256: String,
-    pub hex_data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hex_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b64_data: Option<String>,
+}
+
+impl BackupFileEntry {
+    fn from_raw(name: String, raw: &[u8]) -> Self {
+        Self {
+            name,
+            sha256: sha256_hex(raw),
+            hex_data: None,
+            b64_data: Some(base64_encode(raw)),
+        }
+    }
+
+    fn decode_raw(&self) -> Result<Vec<u8>, String> {
+        match (&self.b64_data, &self.hex_data) {
+            (Some(b64), None) => base64_decode(b64)
+                .map_err(|_| format!("backup file {} has invalid base64", self.name)),
+            (None, Some(hx)) => {
+                hex::decode(hx).map_err(|_| format!("backup file {} has invalid hex", self.name))
+            }
+            (Some(_), Some(_)) => Err(format!(
+                "backup file {} has ambiguous dual encoding",
+                self.name
+            )),
+            (None, None) => Err(format!("backup file {} missing payload data", self.name)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,46 +292,65 @@ pub fn pack_backup(
     let _succ_entries = verify_successor_log_intact(vault_path)?;
 
     let mut files = Vec::new();
-    let vault_raw = read_regular_file_bounded(vault_path, MAX_BACKUP_PLAIN_BYTES, true)?;
-    files.push(BackupFileEntry {
-        name: "vault.json".to_string(),
-        sha256: sha256_hex(&vault_raw),
-        hex_data: hex::encode(&vault_raw),
-    });
+    // Trim history inside the backup copy ONLY (never mutate on-disk vault.json), compact any
+    // legacy full-opening past_roots into 32-char state_hex, and serialize compact JSON so
+    // thousands of payments stay well below MAX_BACKUP_PLAIN_BYTES while keeping
+    // initial_opening_hex, current_opening_hex, past_roots, pending_tx, and policy 100% intact.
+    let mut backup_state = state.clone();
+    backup_state.compact_past_roots()?;
+    if backup_state.history.len() > MAX_BACKUP_VAULT_HISTORY {
+        let overflow = backup_state.history.len() - MAX_BACKUP_VAULT_HISTORY;
+        backup_state.history.drain(0..overflow);
+        if backup_state.history_base_opening_hex.is_none() {
+            backup_state.history_base_opening_hex = Some(backup_state.initial_opening_hex.clone());
+        }
+    }
+    let vault_raw = serde_json::to_vec(&backup_state)
+        .map_err(|e| format!("serialize backup vault.json: {e}"))?;
+    files.push(BackupFileEntry::from_raw(
+        "vault.json".to_string(),
+        &vault_raw,
+    ));
 
     let succ_path = successor_log_path(vault_path);
+    let mut succ_raw_opt: Option<Vec<u8>> = None;
     if succ_path.exists() {
-        let raw = read_regular_file_bounded(&succ_path, MAX_BACKUP_PLAIN_BYTES, true)?;
-        files.push(BackupFileEntry {
-            name: "vault.successors.jsonl".to_string(),
-            sha256: sha256_hex(&raw),
-            hex_data: hex::encode(&raw),
-        });
+        // Cap bundled vault.successors.jsonl to trailing complete verified JSONL lines (<= 256 KiB)
+        // so hundreds/thousands of payments never exceed MAX_BACKUP_PLAIN_BYTES.
+        let raw = read_jsonl_tail_for_backup(&succ_path, MAX_BACKUP_SUCCESSOR_TAIL_BYTES)?;
+        files.push(BackupFileEntry::from_raw(
+            "vault.successors.jsonl".to_string(),
+            &raw,
+        ));
+        succ_raw_opt = Some(raw);
     }
 
     let pol_path = policy_path_for(vault_path);
     if pol_path.exists() {
         let _ = HostPolicy::load(&pol_path)?;
         let raw = read_regular_file_bounded(&pol_path, MAX_BACKUP_PLAIN_BYTES, true)?;
-        files.push(BackupFileEntry {
-            name: "policy.json".to_string(),
-            sha256: sha256_hex(&raw),
-            hex_data: hex::encode(&raw),
-        });
+        files.push(BackupFileEntry::from_raw(
+            "policy.json".to_string(),
+            &raw,
+        ));
     }
 
     let aud_path = audit_log_path(vault_path);
+    let mut aud_raw_opt: Option<Vec<u8>> = None;
     if aud_path.exists() {
-        let raw = read_regular_file_bounded(&aud_path, MAX_BACKUP_PLAIN_BYTES, true)?;
-        files.push(BackupFileEntry {
-            name: "audit.jsonl".to_string(),
-            sha256: sha256_hex(&raw),
-            hex_data: hex::encode(&raw),
-        });
+        // M-6: Cap bundled audit.jsonl to trailing complete JSONL lines (<= 256 KiB) so
+        // audit log growth can NEVER exceed the 2 MiB backup cap and block payments.
+        let raw = read_jsonl_tail_for_backup(&aud_path, MAX_BACKUP_AUDIT_TAIL_BYTES)?;
+        files.push(BackupFileEntry::from_raw(
+            "audit.jsonl".to_string(),
+            &raw,
+        ));
+        aud_raw_opt = Some(raw);
     }
 
-    // C-1: Bundle all active 699-byte escrow & subscription openings belonging to this vault
-    // so restoring a .no1dbackup prevents 42-block pruning loss on contracts too!
+    // Bundle all active (!closed) 699-byte escrow & subscription openings belonging to this vault
+    // so restoring a .no1dbackup prevents 42-block pruning loss on active contracts without letting
+    // historical closed contracts accumulate past MAX_BUNDLED_CONTRACTS.
     let cdir = contracts_dir_for_vault(vault_path, &state.vault_id);
     if cdir.is_dir() {
         let mut names: Vec<String> = Vec::new();
@@ -194,28 +365,46 @@ pub fn pack_backup(
             }
         }
         names.sort();
-        for fname in names.into_iter().take(MAX_BUNDLED_CONTRACTS) {
+        let mut active_bundled: usize = 0;
+        for fname in names {
             let fp = cdir.join(&fname);
             let bname = format!("contracts/{fname}");
             let raw = read_regular_file_bounded(&fp, MAX_BACKUP_PLAIN_BYTES, true)?;
-            match validate_contract_backup_name(&bname) {
+            let is_closed = match validate_contract_backup_name(&bname) {
                 Some("escrow") => {
                     let st: EscrowState = serde_json::from_slice(&raw)
                         .map_err(|e| format!("corrupt escrow {fname}: {e}"))?;
-                    st.validate()?;
+                    if st.closed {
+                        true
+                    } else {
+                        st.validate()?;
+                        false
+                    }
                 }
                 Some("sub") => {
                     let st: SubscriptionState = serde_json::from_slice(&raw)
                         .map_err(|e| format!("corrupt subscription {fname}: {e}"))?;
-                    st.validate()?;
+                    if st.closed {
+                        true
+                    } else {
+                        st.validate()?;
+                        false
+                    }
                 }
                 _ => continue,
+            };
+            if is_closed {
+                continue;
             }
-            files.push(BackupFileEntry {
-                name: bname,
-                sha256: sha256_hex(&raw),
-                hex_data: hex::encode(&raw),
-            });
+            active_bundled += 1;
+            // M-7: NEVER silently omit active contracts past the cap — fail loudly instead!
+            if active_bundled > MAX_BUNDLED_CONTRACTS {
+                return Err(format!(
+                    "contracts directory {} has more than {MAX_BUNDLED_CONTRACTS} active contract files, exceeding backup limit of {MAX_BUNDLED_CONTRACTS} (refusing silent omission)",
+                    cdir.display(),
+                ));
+            }
+            files.push(BackupFileEntry::from_raw(bname, &raw));
         }
     }
 
@@ -224,7 +413,7 @@ pub fn pack_backup(
     let now = system_now_unix();
     let seq = state.backup_seq.saturating_add(1);
 
-    let plain = BackupPlaintext {
+    let mut plain = BackupPlaintext {
         v: BACKUP_INNER_VERSION,
         kind: BACKUP_INNER_KIND.to_string(),
         made_by: format!("noid-vault-cli/{}", env!("CARGO_PKG_VERSION")),
@@ -236,7 +425,60 @@ pub fn pack_backup(
         current_opening_sha256: current_opening_sha256.clone(),
         files: files.clone(),
     };
-    let plain_bytes = serde_json::to_vec(&plain).map_err(|e| format!("serialize backup: {e}"))?;
+    let mut plain_bytes = serde_json::to_vec(&plain).map_err(|e| format!("serialize backup: {e}"))?;
+
+    // Adaptive space reclamation when approaching MAX_BACKUP_PLAIN_BYTES: shrink non-essential
+    // audit & successor log tails and vault receipt history in strict priority order without ever
+    // touching openings, past_roots, pending_tx, policy.json, or active contracts.
+    if plain_bytes.len() > MAX_BACKUP_PLAIN_BYTES {
+        let replace_entry = |list: &mut Vec<BackupFileEntry>, name: &str, raw: &[u8]| {
+            if let Some(slot) = list.iter_mut().find(|e| e.name == name) {
+                *slot = BackupFileEntry::from_raw(name.to_string(), raw);
+            }
+        };
+        for cap in [64 * 1024usize, 16 * 1024, 0] {
+            if plain_bytes.len() <= MAX_BACKUP_PLAIN_BYTES {
+                break;
+            }
+            if let Some(ref aud_raw) = aud_raw_opt {
+                let shrunk = trim_jsonl_tail_bytes(aud_raw, cap);
+                replace_entry(&mut plain.files, "audit.jsonl", &shrunk);
+                plain_bytes =
+                    serde_json::to_vec(&plain).map_err(|e| format!("serialize backup: {e}"))?;
+            }
+        }
+        for cap in [64 * 1024usize, 16 * 1024, 0] {
+            if plain_bytes.len() <= MAX_BACKUP_PLAIN_BYTES {
+                break;
+            }
+            if let Some(ref succ_raw) = succ_raw_opt {
+                let shrunk = trim_jsonl_tail_bytes(succ_raw, cap);
+                replace_entry(&mut plain.files, "vault.successors.jsonl", &shrunk);
+                plain_bytes =
+                    serde_json::to_vec(&plain).map_err(|e| format!("serialize backup: {e}"))?;
+            }
+        }
+        for keep_hist in [8usize, 0] {
+            if plain_bytes.len() <= MAX_BACKUP_PLAIN_BYTES {
+                break;
+            }
+            if backup_state.history.len() > keep_hist {
+                let overflow = backup_state.history.len() - keep_hist;
+                backup_state.history.drain(0..overflow);
+                if backup_state.history_base_opening_hex.is_none() {
+                    backup_state.history_base_opening_hex =
+                        Some(backup_state.initial_opening_hex.clone());
+                }
+                let shrunk_vault = serde_json::to_vec(&backup_state)
+                    .map_err(|e| format!("serialize backup vault.json: {e}"))?;
+                replace_entry(&mut plain.files, "vault.json", &shrunk_vault);
+                plain_bytes =
+                    serde_json::to_vec(&plain).map_err(|e| format!("serialize backup: {e}"))?;
+            }
+        }
+        files = plain.files.clone();
+    }
+
     if plain_bytes.len() > MAX_BACKUP_PLAIN_BYTES {
         return Err(format!(
             "backup plaintext {} exceeds {} byte cap",
@@ -334,8 +576,7 @@ pub fn open_and_validate_backup(
         if !seen.insert(entry.name.clone()) {
             return Err(format!("duplicate filename in backup: {}", entry.name));
         }
-        let raw = hex::decode(&entry.hex_data)
-            .map_err(|_| format!("backup file {} has invalid hex", entry.name))?;
+        let raw = entry.decode_raw()?;
         if sha256_hex(&raw) != entry.sha256 {
             return Err(format!("backup file {} sha256 mismatch", entry.name));
         }
@@ -478,8 +719,7 @@ pub fn restore_backup(
                 dest.display()
             ));
         }
-        let raw = hex::decode(&entry.hex_data)
-            .map_err(|_| format!("invalid hex in {}", entry.name))?;
+        let raw = entry.decode_raw()?;
         plan.push((dest, raw));
     }
 
@@ -581,8 +821,11 @@ mod tests {
             observed_confirmed_tip: 300_000,
             next_receipt_seq: 1,
             backup_seq: 0,
+            last_backup_at_unix: None,
             closed: false,
             pending_tx: None,
+            past_roots: Vec::new(),
+            past_root_scan_cursor: 0,
             history: Vec::new(),
         };
         st.save_new(&vault_path).unwrap();

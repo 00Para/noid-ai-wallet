@@ -5,11 +5,12 @@
  * Supports both newline-delimited JSON-RPC (MCP standard stdio) and Content-Length framed messages.
  *
  * Usage:
- *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 [--config /path/to/mcp-host.json] [--doctor]
- *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup --data-dir ~/.noid-agent --recovery-key <cold_o1_addr>
- *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 repin [--config ~/.noid-agent/mcp-host.json] [--cli-path <bin|auto>]
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.3 [--config /path/to/mcp-host.json] [--doctor]
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.3 setup --data-dir ~/.noid-agent --recovery-key <cold_o1_addr>
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.3 repin [--config ~/.noid-agent/mcp-host.json] [--cli-path <bin|auto>]
  */
 
+const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { loadHostConfig, createHostDaemon, sanitizeForLlm } = require("./lib/policy-daemon");
@@ -115,17 +116,74 @@ function createUnconfiguredDaemon() {
 }
 
 function loadDaemonOrDiscovery({ configPath, explicitConfig }) {
-  try {
-    const config = loadHostConfig(configPath);
-    return { configured: true, daemon: createHostDaemon(config) };
-  } catch (err) {
-    // Only allow unconfigured discovery mode when no explicit config was passed AND
-    // the default file simply does not exist (never mask bad permissions, symlinks, or invalid JSON).
-    if (!explicitConfig && err && err.code === "ENOENT") {
-      return { configured: false, daemon: createUnconfiguredDaemon() };
+  const resolvedPath = path.resolve(configPath);
+  let lastSig = null;
+  let currentDaemon = null;
+  let currentConfigured = false;
+
+  function statSignature() {
+    try {
+      const st = fs.lstatSync(resolvedPath);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      return `${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch (err) {
+      if (err && err.code === "ENOENT") return "ENOENT";
+      return null;
     }
-    throw err;
   }
+
+  function loadNow() {
+    try {
+      const config = loadHostConfig(resolvedPath);
+      currentDaemon = createHostDaemon(config);
+      currentConfigured = true;
+      lastSig = statSignature();
+    } catch (err) {
+      // Only allow unconfigured discovery mode when no explicit config was passed AND
+      // the default file simply does not exist (never mask bad permissions, symlinks, or invalid JSON).
+      if (!explicitConfig && err && err.code === "ENOENT") {
+        currentDaemon = createUnconfiguredDaemon();
+        currentConfigured = false;
+        lastSig = "ENOENT";
+        return;
+      }
+      throw err;
+    }
+  }
+
+  loadNow();
+
+  // L-9: Reload mcp-host.json whenever its inode/size/mtime changes so switching active vault
+  // in Desktop takes effect without restarting the MCP server.
+  function getDaemon() {
+    const nextSig = statSignature();
+    if (nextSig !== lastSig) {
+      loadNow();
+    }
+    return currentDaemon;
+  }
+
+  const methodNames = [
+    "walletBalance",
+    "walletPay",
+    "walletPayInvoice",
+    "walletReceiveAddress",
+    "walletReceipts",
+    "walletEscrowCreate",
+    "walletEscrowClaim",
+    "walletEscrowRefund",
+    "walletSubscribe",
+    "walletSubscriptionPull",
+    "walletSubscriptionCancel",
+    "walletContracts",
+    "doctor",
+  ];
+  const reloadingDaemon = {};
+  for (const name of methodNames) {
+    reloadingDaemon[name] = (...args) => getDaemon()[name](...args);
+  }
+
+  return { configured: currentConfigured, daemon: reloadingDaemon };
 }
 
 function startStdioLoop(handleMessage, input = process.stdin, output = process.stdout) {

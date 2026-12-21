@@ -9,7 +9,7 @@
 //!   and wrong Unix UID on secret/state files.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -157,6 +157,79 @@ pub fn read_regular_file_bounded(
         ));
     }
     Ok(buf)
+}
+
+/// Open a regular file safely (no symlinks via `O_NOFOLLOW`, no hardlinks, optional strict `0600`)
+/// and read at most the trailing `max_tail_bytes`. Returns `(bytes, was_truncated)`.
+pub fn read_regular_file_tail_bounded(
+    path: &Path,
+    max_tail_bytes: usize,
+    require_owner_only: bool,
+) -> Result<(Vec<u8>, bool), String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("fstat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() > 1 {
+            return Err(format!(
+                "{}: refused hardlinked file (nlink={})",
+                path.display(),
+                meta.nlink()
+            ));
+        }
+        if require_owner_only {
+            let mode = meta.mode() & 0o777;
+            if (mode & 0o077) != 0 {
+                return Err(format!(
+                    "{}: permissions {:04o} allow group/other access; expected 0600",
+                    path.display(),
+                    mode
+                ));
+            }
+            let euid = unix_geteuid();
+            if meta.uid() != euid {
+                return Err(format!(
+                    "{}: owner uid {} does not match current user {}",
+                    path.display(),
+                    meta.uid(),
+                    euid
+                ));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = require_owner_only;
+    }
+
+    let len = meta.len();
+    let max_u64 = max_tail_bytes as u64;
+    let truncated = len > max_u64;
+    if truncated {
+        file.seek(SeekFrom::Start(len - max_u64))
+            .map_err(|e| format!("seek {}: {e}", path.display()))?;
+    }
+    let mut buf = Vec::with_capacity((len.min(max_u64)) as usize);
+    let mut limited = std::io::Read::by_ref(&mut file).take(max_u64);
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read tail {}: {e}", path.display()))?;
+    Ok((buf, truncated))
 }
 
 /// Read a secret/passphrase file strictly enforcing `0600`, no symlinks, no hardlinks, owner UID,

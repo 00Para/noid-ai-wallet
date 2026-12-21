@@ -9,7 +9,7 @@
 //! - Append-only local audit log (`<vault>.audit.jsonl`) recording every allowed and blocked spend
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use noid_vault_core::parse_noid_address;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,36 @@ pub const HOST_POLICY_SCHEMA: &str = "no1d-host-policy-v1";
 pub const AUDIT_LOG_SCHEMA: &str = "no1d-host-audit-v1";
 pub const MAX_POLICY_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_AUDIT_LOG_BYTES: usize = 16 * 1024 * 1024;
+
+/// Path to the lock-free freeze marker file (`<vault_path>.freeze`).
+/// Written atomically BEFORE acquiring `VaultLock` so an operator freeze immediately
+/// stops any in-flight payment that is currently proving before broadcast (M-1).
+pub fn freeze_marker_path(vault_path: &Path) -> PathBuf {
+    let mut os = vault_path.as_os_str().to_os_string();
+    os.push(".freeze");
+    PathBuf::from(os)
+}
+
+/// Atomically create the lock-free freeze marker (`0600`). Does NOT acquire `VaultLock`.
+pub fn write_freeze_marker(vault_path: &Path) -> Result<(), String> {
+    let payload = format!("frozen_at_unix={}\n", system_now_unix());
+    write_atomic_0600(&freeze_marker_path(vault_path), payload.as_bytes(), false)
+}
+
+/// Remove the lock-free freeze marker after policy unfreeze.
+pub fn clear_freeze_marker(vault_path: &Path) -> Result<(), String> {
+    let path = freeze_marker_path(vault_path);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove freeze marker {}: {e}", path.display())),
+    }
+}
+
+/// Fast lock-free check whether the freeze marker is currently present.
+pub fn is_freeze_marker_active(vault_path: &Path) -> bool {
+    std::fs::symlink_metadata(freeze_marker_path(vault_path)).is_ok()
+}
 
 fn default_true() -> bool {
     true
@@ -48,6 +78,8 @@ pub struct HostPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_single_pay_micronoid: Option<u64>,
     pub memo_max_bytes: usize,
+    #[serde(default)]
+    pub allow_multi_utxo: bool,
     pub updated_at_unix: u64,
 }
 
@@ -64,6 +96,7 @@ impl Default for HostPolicy {
             approval_threshold_micronoid: None,
             max_single_pay_micronoid: None,
             memo_max_bytes: 128,
+            allow_multi_utxo: false,
             updated_at_unix: system_now_unix(),
         }
     }
@@ -110,9 +143,21 @@ impl HostPolicy {
     pub fn save(&mut self, vault_path: &Path) -> Result<(), String> {
         self.updated_at_unix = system_now_unix();
         self.validate_and_normalize()?;
+        let path = policy_path_for(vault_path);
+        let was_frozen = if path.exists() {
+            Self::load(&path).map(|prev| prev.frozen).unwrap_or(false)
+        } else {
+            false
+        };
         let data = serde_json::to_vec_pretty(self)
             .map_err(|e| format!("serialize host policy: {e}"))?;
-        write_atomic_0600(&policy_path_for(vault_path), &data, false)
+        write_atomic_0600(&path, &data, false)?;
+        // Keep the lock-free freeze marker synchronized on explicit frozen -> unfrozen transitions
+        // without clobbering a concurrent lock-free freeze written during an unrelated `policy set`.
+        if was_frozen && !self.frozen {
+            let _ = clear_freeze_marker(vault_path);
+        }
+        Ok(())
     }
 }
 
@@ -130,13 +175,29 @@ pub enum PolicyDecision {
     },
 }
 
+fn is_forbidden_memo_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+}
+
 /// Sanitize and validate an untrusted memo string from an AI agent.
 pub fn validate_memo(memo: &str, max_bytes: usize) -> Result<String, String> {
     if memo.len() > max_bytes {
         return Err(format!("memo exceeds {max_bytes} bytes"));
     }
-    if memo.chars().any(|c| c.is_control()) {
-        return Err("memo must not contain control characters or newlines".to_string());
+    if memo.chars().any(is_forbidden_memo_char) {
+        return Err(
+            "memo must not contain control, bidi, invisible, or line-separator characters"
+                .to_string(),
+        );
     }
     Ok(memo.to_string())
 }
@@ -311,11 +372,21 @@ mod tests {
             other => panic!("expected blocked_frozen, got {other:?}"),
         }
 
-        // Control chars in memo rejected
+        // Control chars and L-5 bidi/invisible/line-separator chars in memo rejected
         p.frozen = false;
-        match evaluate_policy(&p, &allowed, 1_000_000, "bad\ninjection", false) {
-            PolicyDecision::Block { code, .. } => assert_eq!(code, "blocked_invalid_memo"),
-            other => panic!("expected blocked_invalid_memo, got {other:?}"),
+        for bad in [
+            "bad\ninjection",
+            "bidi\u{202E}spoof",
+            "zero\u{200B}width",
+            "bom\u{FEFF}char",
+            "line\u{2028}sep",
+            "para\u{2029}sep",
+            "isolate\u{2066}char",
+        ] {
+            match evaluate_policy(&p, &allowed, 1_000_000, bad, false) {
+                PolicyDecision::Block { code, .. } => assert_eq!(code, "blocked_invalid_memo"),
+                other => panic!("expected blocked_invalid_memo for {bad:?}, got {other:?}"),
+            }
         }
     }
 }

@@ -9,10 +9,10 @@
  * belongs to the human owner and its private key is never generated/held by the hot agent).
  *
  * Usage:
- *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup --data-dir ~/.noid-agent --recovery-key <cold_o1_addr> \
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.3 setup --data-dir ~/.noid-agent --recovery-key <cold_o1_addr> \
  *     [--vault-id agent-01] [--budget-noid 50] [--period-blocks 2880] [--reserve-noid 10] \
  *     [--start-height 300000] [--duration-days 30] [--rpc http://127.0.0.1:9601]
- *   npx -y @00para/noid-ai-wallet-mcp@1.0.2 repin [--config ~/.noid-agent/mcp-host.json] [--cli-path <bin|auto>]
+ *   npx -y @00para/noid-ai-wallet-mcp@1.0.3 repin [--config ~/.noid-agent/mcp-host.json] [--cli-path <bin|auto>]
  */
 
 const crypto = require("crypto");
@@ -305,7 +305,7 @@ async function runBootstrap(opts) {
       process.stderr.write(`noid-ai-wallet setup warning: ${backupWarning}\n`);
     } else {
       backupWarning =
-        "Offline --backup-passphrase-file was NOT copied to this host (auto-backup refresh disabled). Re-export .no1dbackup manually after spends, or pass --enable-auto-backup-refresh explicitly.";
+        "Offline --backup-passphrase-file was NOT copied to backups/; mcp-host.json references that 0600 file path directly for mandatory pre-broadcast .no1dbackup refreshes.";
     }
   } else {
     // Headless fallback: isolated 256-bit passphrase stored only in 0600 auto-backup.pass;
@@ -326,6 +326,10 @@ async function runBootstrap(opts) {
     recoverAt,
     recoveryKey: opts.recoveryKey,
     backupPassphrase,
+    backupPassphraseFileRef:
+      opts.backupPassphraseFile && !enableAutoBackupRefresh
+        ? path.resolve(opts.backupPassphraseFile)
+        : null,
     enableMcpSigning: true,
     enableAutoBackupRefresh,
   });
@@ -337,6 +341,36 @@ async function runBootstrap(opts) {
     rpcUrls: effectiveRpcs,
     activeVaultId: created.vaultId,
   });
+
+  // Ensure backupOut + backupPassphraseFile are ALWAYS persisted in mcp-host.json so the daemon
+  // passes --backup-out and --backup-passphrase-file before every broadcast (without copying offline secrets).
+  try {
+    const hostCfgPath = store.paths.mcpHostConfigPath;
+    if (fs.existsSync(hostCfgPath)) {
+      const hostCfg = JSON.parse(fs.readFileSync(hostCfgPath, "utf8"));
+      const resolvedBakOut = hostCfg.backupPath || created.backupPath;
+      const resolvedBakPass =
+        hostCfg.backupPassphraseFile ||
+        (opts.backupPassphraseFile && !enableAutoBackupRefresh
+          ? path.resolve(opts.backupPassphraseFile)
+          : null);
+      hostCfg.backupPath = resolvedBakOut;
+      hostCfg.backupOut = resolvedBakOut;
+      if (resolvedBakPass) {
+        hostCfg.backupPassphraseFile = resolvedBakPass;
+        if (Array.isArray(hostCfg.shardConfigs)) {
+          hostCfg.shardConfigs = hostCfg.shardConfigs.map((sc) =>
+            sc && sc.vaultId === created.vaultId
+              ? { ...sc, backupPath: resolvedBakOut, backupPassphraseFile: resolvedBakPass }
+              : sc
+          );
+        }
+      }
+      writeAtomic0600(hostCfgPath, JSON.stringify(hostCfg, null, 2));
+    }
+  } catch {
+    // Non-fatal fallback; bootstrap already wrote mcp-host.json.
+  }
 
   const snippets = generateClientSnippets({
     serverPath: mcpServerPath,

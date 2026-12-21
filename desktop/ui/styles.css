@@ -1599,3 +1599,215 @@ details.disclosure summary:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+ * SIMPLE VS PRO MODE VISIBILITY & CONSUMER POLISH
+ * ============================================================================ */
+body[data-ui-mode="simple"] .pro-only {
+  display: none !important;
+}
+
+body[data-ui-mode="pro"] .simple-only {
+  display: none !important;
+}
+
+.mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  height: 28px;
+  background: var(--bg);
+  border: 1px solid var(--rule-2);
+  border-radius: var(--r-ctl);
+  gap: 2px;
+}
+
+.mode-btn {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.mode-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: transparent;
+}
+
+.mode-btn.active {
+  background: var(--safe-bg);
+  color: var(--safe);
+  box-shadow: inset 0 0 0 1px var(--safe-rule);
+}
+
+.link-btn {
+  background: transparent;
+  border: 0;
+  color: var(--faint);
+  font-size: 11.5px;
+  padding: 0 6px;
+  height: 28px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-btn:hover:not(:disabled) {
+  color: var(--safe);
+  background: transparent;
+}
+
+/* Preset recommended badge */
+.preset-tag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--on-safe);
+  background: var(--safe);
+  border-radius: 3px;
+  padding: 1px 5px;
+  margin-bottom: 2px;
+}
+
+/* Honest Max Risk pill box inside setup wizard */
+.risk-pill-box {
+  padding: 10px 12px;
+  background: var(--safe-bg);
+  border: 1px solid var(--safe-rule);
+  border-left: 3px solid var(--safe);
+  border-radius: var(--r-ctl);
+  display: grid;
+  gap: 5px;
+}
+
+.risk-pill-box.multi-window {
+  background: var(--due-bg);
+  border-color: var(--due-rule);
+  border-left-color: var(--due);
+}
+
+.risk-pill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.risk-pill-desc {
+  font-size: 12px;
+  color: var(--quiet);
+  line-height: 1.45;
+}
+
+.review-card {
+  border: 1px solid var(--rule-2);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.note-box-inline {
+  margin: 0;
+}
+
+/* Prominent amber warning cards (single-use deposit & stranded balance) */
+.warning-card {
+  padding: 11px 14px;
+  background: var(--due-bg);
+  border: 1px solid var(--due-rule);
+  border-left: 3px solid var(--due);
+  border-radius: var(--r-panel);
+  display: grid;
+  gap: 5px;
+}
+
+.warning-title {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--due);
+}
+
+.warning-desc {
+  font-size: 12px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.stranded-root-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--quiet);
+  padding: 5px 8px;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+}
+
+/* Persistent alert / panic banner */
+.alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: var(--safe-bg);
+  border: 1px solid var(--safe-rule);
+  border-left: 3px solid var(--safe);
+  border-radius: var(--r-panel);
+}
+
+.alert-banner.warn {
+  background: var(--due-bg);
+  border-color: var(--due-rule);
+  border-left-color: var(--due);
+}
+
+.alert-banner.alarm {
+  background: var(--alarm-bg);
+  border-color: var(--alarm-rule);
+  border-left-color: var(--alarm);
+}
+
+.alert-banner-text {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.t-med.c-due {
+  color: var(--due);
+}
+
+.t-med.c-alarm {
+  color: var(--alarm);
+}
+
+.toast.warn {
+  border-left-color: var(--due);
+}
+
+.toast.alarm {
+  border-left-color: var(--alarm);
+}
+
+body[data-ui-mode="simple"] .ledger-row {
+  cursor: default;
+}

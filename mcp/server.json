@@ -3,7 +3,7 @@
   "name": "io.github.00Para/noid-ai-wallet",
   "title": "NOID AI Wallet",
   "description": "Post-quantum Parano1d L1 spending-limit wallet for AI agents with escrows & no1dpay x402.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "websiteUrl": "https://no1dwallet.tech",
   "repository": {
     "url": "https://github.com/00Para/noid-ai-wallet",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@00para/noid-ai-wallet-mcp",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

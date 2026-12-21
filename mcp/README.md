@@ -2,7 +2,9 @@
 
 **Post-quantum, Parano1d L1 consensus-enforced spending-limit wallet for autonomous AI agents.**
 
-Prompt-injection proof. Zero custodian. Zero runtime JS dependencies. Local host custody (keys and passphrases never enter the LLM context or cloud hosts).
+Consensus-capped spending limits for AI agents — limits what a misled agent or stolen hot key can spend. Zero custodian. Zero runtime JS dependencies. Local host custody (keys and passphrases never enter the LLM context or cloud hosts).
+
+Deposit addresses rotate on every spend and should be treated as single-use. Any funds sent to a previous address remain recoverable with the cold recovery key at or after `recover_at`.
 
 - Website & Agent Discovery: `https://no1dwallet.tech` (`/SKILL.md`, `/llms.txt`, `/.well-known/mcp/server.json`)
 - Source & Desktop App: `https://github.com/00Para/noid-ai-wallet`
@@ -12,7 +14,7 @@ Prompt-injection proof. Zero custodian. Zero runtime JS dependencies. Local host
 Provision a guarded Parano1d L1 `period_budget_wallet`, verified `.no1dbackup`, and `0600` `mcp-host.json` while keeping cold recovery custody strictly with your own external cold address:
 
 ```bash
-npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup \
+npx -y @00para/noid-ai-wallet-mcp@1.0.3 setup \
   --data-dir ~/.noid-agent \
   --recovery-key <YOUR_COLD_PARANO1D_O1_ADDRESS> \
   --rpc https://rpc1.no1dwallet.tech \
@@ -26,7 +28,7 @@ npx -y @00para/noid-ai-wallet-mcp@1.0.2 setup \
 Verify connectivity before spending:
 
 ```bash
-npx -y @00para/noid-ai-wallet-mcp@1.0.2 --doctor
+npx -y @00para/noid-ai-wallet-mcp@1.0.3 --doctor
 ```
 
 ## 2. Register in Your MCP Client
@@ -38,7 +40,7 @@ Add to Claude Desktop (`claude_desktop_config.json`), Cursor (`~/.cursor/mcp.jso
   "mcpServers": {
     "noid-ai-wallet": {
       "command": "npx",
-      "args": ["-y", "@00para/noid-ai-wallet-mcp@1.0.2"]
+      "args": ["-y", "@00para/noid-ai-wallet-mcp@1.0.3"]
     }
   }
 }

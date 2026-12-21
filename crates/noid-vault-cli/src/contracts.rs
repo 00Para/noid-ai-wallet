@@ -20,21 +20,40 @@ use noid_vault_core::{
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::backup::pack_backup;
 use crate::engine::DEFAULT_LOCK_TIMEOUT;
 use crate::fs_hardening::{
     lock_vault_file, read_regular_file_bounded, system_now_unix, validate_canonical_lower_hex,
     write_atomic_0600,
 };
 use crate::rpc::{
-    is_tx_final, rpc_block_count, rpc_epoch_anchor, rpc_estimate_fee, rpc_get_tx,
-    rpc_object_instances, rpc_submit_tx_intent, NoidRpc,
+    is_slot_conflict_error, is_tx_canonical, is_tx_final, is_uncertain_remote_error,
+    pick_output_slots, rpc_block_count, rpc_epoch_anchor, rpc_estimate_fee, rpc_get_tx,
+    rpc_object_instances, rpc_submit_tx_intent, rpc_tx_in_mempool, tx_confirmations, NoidRpc,
+    RpcError, MAX_SLOT_CONFLICT_RETRIES,
 };
-use crate::secret::{sha256_hex, Passphrase, WalletFile};
-use crate::store::{validate_vault_id, MAX_VAULT_STATE_FILE_BYTES};
+use crate::secret::{sha256_hex, KdfParams, Passphrase, WalletFile};
+use crate::store::{validate_vault_id, AgentVaultState, MAX_VAULT_STATE_FILE_BYTES};
 
 pub const ESCROW_STATE_SCHEMA: &str = "no1d-agent-escrow-v1";
 pub const SUB_STATE_SCHEMA: &str = "no1d-agent-subscription-v1";
-const AUTO_SUCCESSOR_SCAN_WINDOW: u64 = 64;
+const MAX_SUB_SCAN_PROBES: usize = 60;
+const MAX_SUB_SCAN_K: u64 = 384;
+
+/// Optional vault backup configuration `(vault_path, backup_out, passphrase, kdf_params)` for
+/// pre-broadcast / post-create `.no1dbackup` refresh on contract mutations.
+pub type ContractBackupConfig<'a> = (&'a Path, &'a Path, &'a Passphrase, KdfParams);
+
+fn refresh_vault_backup_for_contract(cfg: ContractBackupConfig<'_>) -> Result<u64, String> {
+    let (vault_path, backup_out, pass, kdf) = cfg;
+    let _vlock = lock_vault_file(vault_path, DEFAULT_LOCK_TIMEOUT)?;
+    let sum = pack_backup(vault_path, backup_out, pass, kdf)?;
+    let mut vst = AgentVaultState::load(vault_path)?;
+    vst.backup_seq = sum.seq;
+    vst.last_backup_at_unix = Some(sum.made_at_unix);
+    vst.save(vault_path)?;
+    Ok(sum.made_at_unix)
+}
 
 fn checked_slot_sum(slots: &[crate::rpc::ObjectInstanceSlot]) -> Result<u64, String> {
     slots
@@ -168,6 +187,8 @@ pub struct PendingContractTx {
     pub fee_micronoid: u64,
     pub created_height: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inclusion_height: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_opening_hex: Option<String>,
     pub created_at_unix: u64,
 }
@@ -191,7 +212,17 @@ pub struct EscrowState {
     pub status_label: String,
     pub created_at_unix: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_empty_tip: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_tx: Option<PendingContractTx>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_uncertain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_attempted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_reconciled_at: Option<String>,
 }
 
 impl EscrowState {
@@ -278,9 +309,20 @@ pub struct CreateEscrowReport {
     pub expiry_height: u64,
     pub opening_sha256: String,
     pub sanity: EscrowSanityReport,
+    #[serde(default)]
+    pub backup_refreshed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_backup_at: Option<u64>,
 }
 
 pub fn create_escrow(req: &CreateEscrowRequest) -> Result<CreateEscrowReport, String> {
+    create_escrow_with_backup(req, None)
+}
+
+pub fn create_escrow_with_backup(
+    req: &CreateEscrowRequest,
+    auto_backup: Option<ContractBackupConfig<'_>>,
+) -> Result<CreateEscrowReport, String> {
     validate_vault_id(&req.escrow_id)?;
     let payer = parse_noid_address(&req.payer_address)?;
     let payee = parse_noid_address(&req.payee_address)?;
@@ -317,9 +359,27 @@ pub fn create_escrow(req: &CreateEscrowRequest) -> Result<CreateEscrowReport, St
         closed: false,
         status_label: "awaiting_funding".to_string(),
         created_at_unix: system_now_unix(),
+        first_empty_tip: None,
         pending_tx: None,
+        funding_uncertain: None,
+        funding_error: None,
+        funding_attempted_at: None,
+        funding_reconciled_at: None,
     };
     st.save(&req.escrow_path, true)?;
+
+    let (backup_refreshed, last_backup_at) = if let Some(cfg) = auto_backup {
+        match refresh_vault_backup_for_contract(cfg) {
+            Ok(ts) => (true, Some(ts)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&req.escrow_path);
+                return Err(format!("mandatory escrow .no1dbackup refresh failed: {e}"));
+            }
+        }
+    } else {
+        (false, None)
+    };
+
     Ok(CreateEscrowReport {
         ok: true,
         escrow_id: st.escrow_id,
@@ -330,6 +390,8 @@ pub fn create_escrow(req: &CreateEscrowRequest) -> Result<CreateEscrowReport, St
         expiry_height: st.expiry_height,
         opening_sha256,
         sanity,
+        backup_refreshed,
+        last_backup_at,
     })
 }
 
@@ -349,6 +411,9 @@ pub struct EscrowStatusReport {
     pub closed: bool,
     pub status_label: String,
     pub pending_txid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_confirmations: Option<u64>,
+    pub finality_target: u64,
 }
 
 pub fn status_escrow(
@@ -357,6 +422,7 @@ pub fn status_escrow(
 ) -> Result<EscrowStatusReport, String> {
     let _lock = lock_vault_file(escrow_path, DEFAULT_LOCK_TIMEOUT)?;
     let mut st = EscrowState::load(escrow_path)?;
+    let mut pending_confirmations: Option<u64> = None;
     if let Some(r) = rpc {
         let tip = rpc_block_count(r).map_err(|e| format!("escrow blockCount: {e}"))?;
         if tip < st.last_noid_tip {
@@ -367,54 +433,107 @@ pub fn status_escrow(
         }
         st.last_noid_tip = tip;
 
-        if let Some(pend) = st.pending_tx.clone() {
+        if let Some(mut pend) = st.pending_tx.clone() {
             if let Some(info) = rpc_get_tx(r, &pend.txid).map_err(|e| format!("getTx: {e}"))? {
-                if is_tx_final(&info, tip) {
+                let canonical = is_tx_canonical(r, &info)
+                    .map_err(|e| format!("escrow blockHash check: {e}"))?;
+                if info.confirmed && canonical {
+                    pend.inclusion_height = info.inclusion_height;
+                    pending_confirmations = Some(tx_confirmations(&info, tip));
+                    if is_tx_final(&info, tip) {
+                        let rem = rpc_object_instances(r, &st.opening_hex)
+                            .map_err(|e| format!("getObjectInstances: {e}"))?;
+                        st.pending_tx = None;
+                        pending_confirmations = None;
+                        if rem.is_empty() {
+                            st.closed = true;
+                            st.first_empty_tip = None;
+                            st.tracked_balance_micronoid = 0;
+                            st.status_label = if pend.action == "refund" {
+                                "refunded".to_string()
+                            } else {
+                                "claimed".to_string()
+                            };
+                        } else {
+                            st.first_empty_tip = None;
+                            st.tracked_balance_micronoid = checked_slot_sum(&rem)?;
+                        }
+                    } else {
+                        st.pending_tx = Some(pend);
+                    }
+                } else {
+                    if info.confirmed && !canonical {
+                        pend.inclusion_height = None;
+                        st.pending_tx = Some(pend);
+                    }
+                    pending_confirmations = Some(0);
+                }
+            } else if tip >= pend.created_height.saturating_add(NOID_FINALITY_DEPTH)
+                && pend
+                    .inclusion_height
+                    .is_none_or(|inc| tip >= inc.saturating_add(NOID_FINALITY_DEPTH - 1))
+            {
+                // H-2: Never clear pending settlement while still live in mempool.
+                let in_mempool = rpc_tx_in_mempool(r, &pend.txid)
+                    .map_err(|e| format!("escrow getMempoolEntry: {e}"))?;
+                if in_mempool != Some(true) {
                     let rem = rpc_object_instances(r, &st.opening_hex)
-                        .map_err(|e| format!("getObjectInstances: {e}"))?;
+                        .map_err(|e| format!("reconcile escrow: {e}"))?;
                     st.pending_tx = None;
                     if rem.is_empty() {
                         st.closed = true;
+                        st.first_empty_tip = None;
                         st.tracked_balance_micronoid = 0;
                         st.status_label = if pend.action == "refund" {
                             "refunded".to_string()
-                        } else {
+                        } else if pend.action == "claim" {
                             "claimed".to_string()
+                        } else {
+                            "settled_or_claimed".to_string()
                         };
                     } else {
+                        st.first_empty_tip = None;
                         st.tracked_balance_micronoid = checked_slot_sum(&rem)?;
                     }
-                }
-            } else if tip >= pend.created_height.saturating_add(NOID_FINALITY_DEPTH) {
-                let rem = rpc_object_instances(r, &st.opening_hex)
-                    .map_err(|e| format!("reconcile escrow: {e}"))?;
-                st.pending_tx = None;
-                if rem.is_empty() {
-                    st.closed = true;
-                    st.tracked_balance_micronoid = 0;
-                    st.status_label = "settled_or_claimed".to_string();
                 } else {
-                    st.tracked_balance_micronoid = checked_slot_sum(&rem)?;
+                    pending_confirmations = Some(0);
                 }
+            } else {
+                pending_confirmations = Some(0);
             }
         }
 
-        if !st.closed && st.pending_tx.is_none() {
+        // M-8: Always verify live on-chain slots when no pending tx is in flight:
+        // - If a coin IS live on-chain, reopen even if previously marked closed!
+        // - If previously funded and now reading empty, require 18 blocks of emptiness
+        //   (`tip >= first_empty_tip + NOID_FINALITY_DEPTH`) before marking closed!
+        if st.pending_tx.is_none() {
             let slots = rpc_object_instances(r, &st.opening_hex)
                 .map_err(|e| format!("getObjectInstances: {e}"))?;
             let sum = checked_slot_sum(&slots)?;
             let prev_balance = st.tracked_balance_micronoid;
-            st.tracked_balance_micronoid = sum;
             if sum > 0 {
+                st.closed = false;
+                st.first_empty_tip = None;
+                st.tracked_balance_micronoid = sum;
                 st.status_label = if tip >= st.expiry_height {
                     "expired_refundable".to_string()
                 } else {
                     "active_escrow".to_string()
                 };
-            } else if prev_balance > 0 {
-                // Previously funded UTXO is now empty -> settled externally (e.g. payee claimed on-chain)
-                st.closed = true;
-                st.status_label = "settled_or_claimed".to_string();
+            } else if !st.closed {
+                if prev_balance > 0 || st.first_empty_tip.is_some() {
+                    let first_empty = *st.first_empty_tip.get_or_insert(tip);
+                    if tip >= first_empty.saturating_add(NOID_FINALITY_DEPTH) {
+                        st.closed = true;
+                        st.tracked_balance_micronoid = 0;
+                        st.status_label = "settled_or_claimed".to_string();
+                    } else {
+                        st.status_label = "awaiting_empty_finality".to_string();
+                    }
+                } else {
+                    st.tracked_balance_micronoid = 0;
+                }
             }
         }
         st.save(escrow_path, false)?;
@@ -437,6 +556,8 @@ pub fn status_escrow(
         closed: st.closed,
         status_label: st.status_label,
         pending_txid: st.pending_tx.map(|p| p.txid),
+        pending_confirmations,
+        finality_target: NOID_FINALITY_DEPTH,
     })
 }
 
@@ -451,6 +572,10 @@ pub struct ContractActionReport {
     pub amount_micronoid: u64,
     pub fee_micronoid: u64,
     pub message: String,
+    #[serde(default)]
+    pub backup_refreshed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_backup_at: Option<u64>,
 }
 
 /// Execute either `refund` (payer at/after `expiry_height`) or `claim` (payee before `expiry_height`).
@@ -461,14 +586,22 @@ pub fn settle_escrow(
     wallet: Option<(&WalletFile, &Passphrase)>,
     dry_run: bool,
 ) -> Result<ContractActionReport, String> {
+    settle_escrow_with_backup(escrow_path, rpc, action, wallet, dry_run, None)
+}
+
+pub fn settle_escrow_with_backup(
+    escrow_path: &Path,
+    rpc: &dyn NoidRpc,
+    action: &str,
+    wallet: Option<(&WalletFile, &Passphrase)>,
+    dry_run: bool,
+    auto_backup: Option<ContractBackupConfig<'_>>,
+) -> Result<ContractActionReport, String> {
     if !matches!(action, "refund" | "claim") {
         return Err(format!("invalid escrow action {action:?}"));
     }
     let _lock = lock_vault_file(escrow_path, DEFAULT_LOCK_TIMEOUT)?;
     let mut st = EscrowState::load(escrow_path)?;
-    if st.closed {
-        return Err("escrow is already settled and closed".to_string());
-    }
     if st.pending_tx.is_some() {
         return Err("escrow settlement is already in flight; run escrow status to sync".to_string());
     }
@@ -477,6 +610,14 @@ pub fn settle_escrow(
     let slots = rpc_object_instances(rpc, &st.opening_hex)
         .map_err(|e| format!("getObjectInstances: {e}"))?;
     let slot_opt = slots.into_iter().max_by_key(|s| s.amount);
+    // M-8: If a coin is actually live on-chain, reopen even if previously marked closed!
+    if slot_opt.is_some() && st.closed {
+        st.closed = false;
+        st.first_empty_tip = None;
+    }
+    if st.closed {
+        return Err("escrow is already settled and closed".to_string());
+    }
     let balance = slot_opt
         .as_ref()
         .map(|s| s.amount)
@@ -507,6 +648,8 @@ pub fn settle_escrow(
                 amount_micronoid: balance.saturating_sub(est_fee),
                 fee_micronoid: est_fee,
                 message: msg,
+                backup_refreshed: false,
+                last_backup_at: None,
             });
         }
         return Err(msg);
@@ -529,16 +672,14 @@ pub fn settle_escrow(
             amount_micronoid: net,
             fee_micronoid: est_fee,
             message: format!("Ready to {action} {net} μNOID (fee {est_fee})"),
+            backup_refreshed: false,
+            last_backup_at: None,
         });
     }
 
     let slot = slot_opt.ok_or_else(|| "no funded escrow UTXO on chain".to_string())?;
     let opening = st.decode_opening()?;
     let anchor = rpc_epoch_anchor(rpc).map_err(|e| format!("getEpochAnchor: {e}"))?;
-    let out_slot = slot
-        .slot_index
-        .checked_add(1)
-        .ok_or_else(|| "slot_index overflow".to_string())?;
 
     let (wf, pass) = wallet.ok_or_else(|| "wallet & passphrase required".to_string())?;
     let wkey = wf.unlock(pass)?;
@@ -552,57 +693,119 @@ pub fn settle_escrow(
             "unlocked wallet address does not match escrow {action} authority"
         ));
     }
-    let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
-    let input = TxInput {
-        slot_index: slot.slot_index,
-        creation_id: slot.creation_id,
-        amount: slot.amount,
-    };
 
-    let proven = if action == "refund" {
-        prove_escrow_refund(&opening, input, out_slot, est_fee, anchor, call_height, &mut *secret)?
-    } else {
-        prove_escrow_claim(&opening, input, out_slot, est_fee, anchor, call_height, &mut *secret)?
-    };
+    // C-3: Non-adjacent empty slot allocation with up to 6 automatic retries on slot conflict.
+    let mut exclude_slots: Vec<u32> = Vec::new();
+    for attempt in 0..MAX_SLOT_CONFLICT_RETRIES {
+        let picked = pick_output_slots(rpc, 1, slot.slot_index, &exclude_slots, attempt)?;
+        let out_slot = picked[0];
 
-    let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
-    let intent_hex = hex::encode(&intent_bytes);
-    st.last_noid_tip = tip;
-    st.pending_tx = Some(PendingContractTx {
-        action: action.to_string(),
-        txid: local_txid.clone(),
-        intent_hex: intent_hex.clone(),
-        amount_micronoid: proven.swept_amount,
-        fee_micronoid: est_fee,
-        created_height: call_height,
-        next_opening_hex: None,
-        created_at_unix: system_now_unix(),
-    });
-    st.save(escrow_path, false)?;
+        let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
+        let input = TxInput {
+            slot_index: slot.slot_index,
+            creation_id: slot.creation_id,
+            amount: slot.amount,
+        };
 
-    match rpc_submit_tx_intent(rpc, &intent_hex) {
-        Ok(node_txid) => {
-            if node_txid != local_txid {
-                return Err("RPC returned mismatched escrow txid".to_string());
+        let proven = if action == "refund" {
+            prove_escrow_refund(&opening, input, out_slot, est_fee, anchor, call_height, &mut *secret)?
+        } else {
+            prove_escrow_claim(&opening, input, out_slot, est_fee, anchor, call_height, &mut *secret)?
+        };
+
+        let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
+        let intent_hex = hex::encode(&intent_bytes);
+        st.last_noid_tip = tip;
+        st.pending_tx = Some(PendingContractTx {
+            action: action.to_string(),
+            txid: local_txid.clone(),
+            intent_hex: intent_hex.clone(),
+            amount_micronoid: proven.swept_amount,
+            fee_micronoid: est_fee,
+            created_height: call_height,
+            inclusion_height: None,
+            next_opening_hex: None,
+            created_at_unix: system_now_unix(),
+        });
+        st.save(escrow_path, false)?;
+
+        let (backup_refreshed, last_backup_at) = if let Some(cfg) = auto_backup {
+            match refresh_vault_backup_for_contract(cfg) {
+                Ok(ts) => (true, Some(ts)),
+                Err(e) => {
+                    st.pending_tx = None;
+                    let _ = st.save(escrow_path, false);
+                    return Err(format!(
+                        "pre-broadcast escrow .no1dbackup refresh failed (aborted): {e}"
+                    ));
+                }
             }
-            Ok(ContractActionReport {
-                ok: true,
-                dry_run: false,
-                action: action.to_string(),
-                status: "submitted".to_string(),
-                txid: Some(local_txid),
-                amount_micronoid: proven.swept_amount,
-                fee_micronoid: est_fee,
-                message: format!("Escrow {action} submitted; awaiting 18-block finality"),
-            })
+        } else {
+            (false, None)
+        };
+
+        match rpc_submit_tx_intent(rpc, &intent_hex) {
+            Ok(node_txid) => {
+                if node_txid != local_txid {
+                    return Err("RPC returned mismatched escrow txid".to_string());
+                }
+                return Ok(ContractActionReport {
+                    ok: true,
+                    dry_run: false,
+                    action: action.to_string(),
+                    status: "submitted".to_string(),
+                    txid: Some(local_txid),
+                    amount_micronoid: proven.swept_amount,
+                    fee_micronoid: est_fee,
+                    message: format!("Escrow {action} submitted; awaiting 18-block finality"),
+                    backup_refreshed,
+                    last_backup_at,
+                });
+            }
+            Err(RpcError::NotSent(e)) => {
+                st.pending_tx = None;
+                let _ = st.save(escrow_path, false);
+                return Err(format!("escrow {action} NOT sent: {e}"));
+            }
+            Err(RpcError::Remote { code, message }) => {
+                let uncertain = is_uncertain_remote_error(code, &message);
+                let in_mempool = match rpc_tx_in_mempool(rpc, &local_txid) {
+                    Ok(Some(true)) => true,
+                    Ok(Some(false)) | Ok(None) => false,
+                    Err(_) => true,
+                };
+                if uncertain || in_mempool {
+                    return Err(format!(
+                        "escrow {action} broadcast uncertain (pending_tx preserved): rpc {code}: {message}"
+                    ));
+                }
+                let not_in_chain = matches!(rpc_get_tx(rpc, &local_txid), Ok(None));
+                let still_unspent = rpc_object_instances(rpc, &st.opening_hex)
+                    .map(|v| {
+                        v.iter().any(|s| {
+                            s.slot_index == slot.slot_index && s.creation_id == slot.creation_id
+                        })
+                    })
+                    .unwrap_or(false);
+                if not_in_chain && still_unspent {
+                    st.pending_tx = None;
+                    let _ = st.save(escrow_path, false);
+                    if is_slot_conflict_error(&message) && attempt + 1 < MAX_SLOT_CONFLICT_RETRIES {
+                        exclude_slots.push(out_slot);
+                        continue;
+                    }
+                    return Err(format!(
+                        "node rejected escrow {action} (rpc {code}: {message}); pending_tx cleared safely"
+                    ));
+                }
+                return Err(format!(
+                    "node returned rpc error ({code}: {message}); pending_tx preserved"
+                ));
+            }
+            Err(e) => return Err(format!("escrow {action} broadcast uncertain: {e}")),
         }
-        Err(crate::rpc::RpcError::NotSent(e)) => {
-            st.pending_tx = None;
-            let _ = st.save(escrow_path, false);
-            Err(format!("escrow {action} NOT sent: {e}"))
-        }
-        Err(e) => Err(format!("escrow {action} broadcast uncertain: {e}")),
     }
+    Err(format!("escrow {action} failed after exhausting output slot retries"))
 }
 
 // =========================================================================================
@@ -633,7 +836,19 @@ pub struct SubscriptionState {
     pub closed: bool,
     pub created_at_unix: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_scanned_height: Option<u64>,
+    #[serde(default)]
+    pub ever_funded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_tx: Option<PendingContractTx>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_uncertain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_attempted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_reconciled_at: Option<String>,
 }
 
 impl SubscriptionState {
@@ -739,9 +954,20 @@ pub struct CreateSubReport {
     pub recover_at: u64,
     pub opening_sha256: String,
     pub sanity: SubscriptionSanityReport,
+    #[serde(default)]
+    pub backup_refreshed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_backup_at: Option<u64>,
 }
 
 pub fn create_subscription(req: &CreateSubRequest) -> Result<CreateSubReport, String> {
+    create_subscription_with_backup(req, None)
+}
+
+pub fn create_subscription_with_backup(
+    req: &CreateSubRequest,
+    auto_backup: Option<ContractBackupConfig<'_>>,
+) -> Result<CreateSubReport, String> {
     validate_vault_id(&req.sub_id)?;
     let payer = parse_noid_address(&req.payer_address)?;
     let payee = parse_noid_address(&req.provider_address)?;
@@ -792,9 +1018,28 @@ pub fn create_subscription(req: &CreateSubRequest) -> Result<CreateSubReport, St
         last_noid_tip: 0,
         closed: false,
         created_at_unix: system_now_unix(),
+        last_scanned_height: None,
+        ever_funded: false,
         pending_tx: None,
+        funding_uncertain: None,
+        funding_error: None,
+        funding_attempted_at: None,
+        funding_reconciled_at: None,
     };
     st.save(&req.sub_path, true)?;
+
+    let (backup_refreshed, last_backup_at) = if let Some(cfg) = auto_backup {
+        match refresh_vault_backup_for_contract(cfg) {
+            Ok(ts) => (true, Some(ts)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&req.sub_path);
+                return Err(format!("mandatory subscription .no1dbackup refresh failed: {e}"));
+            }
+        }
+    } else {
+        (false, None)
+    };
+
     Ok(CreateSubReport {
         ok: true,
         sub_id: st.sub_id,
@@ -808,6 +1053,8 @@ pub fn create_subscription(req: &CreateSubRequest) -> Result<CreateSubReport, St
         recover_at: st.recover_at,
         opening_sha256: op_sha,
         sanity,
+        backup_refreshed,
+        last_backup_at,
     })
 }
 
@@ -830,6 +1077,109 @@ pub struct SubStatusReport {
     pub balance_micronoid: u64,
     pub closed: bool,
     pub pending_txid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_confirmations: Option<u64>,
+    pub finality_target: u64,
+}
+
+/// Derive the canonical `ObjectOpening` after `extra_claims` pulls where the last pull occurred at
+/// `final_pull_height`. Because `recurring_payment` state depends only on `(claims_paid, next_due_height)`,
+/// intermediate pull heights collapse deterministically into `claims_paid + extra_claims` and
+/// `final_pull_height + period_blocks`.
+fn derive_subscription_at_step(
+    cur: &ObjectOpening,
+    extra_claims: u64,
+    final_pull_height: u64,
+    period_blocks: u64,
+) -> Result<ObjectOpening, String> {
+    if extra_claims == 0 {
+        return Ok(cur.clone());
+    }
+    let [_, cur_next_due] = subscription_counters(cur);
+    let mut op = cur.clone();
+    for step in 0..(extra_claims - 1) {
+        let h = cur_next_due
+            .checked_add(step.saturating_mul(period_blocks))
+            .ok_or_else(|| "subscription step height overflow".to_string())?;
+        op = derive_subscription_successor(&op, h, period_blocks)?;
+    }
+    derive_subscription_successor(&op, final_pull_height, period_blocks)
+}
+
+/// H-5: Monotonically discover the live funded successor opening across arbitrary numbers of
+/// provider pulls and late pulls (up to `min(tip, recover_at - 1)`), persisting forward scan
+/// progress in `st.last_scanned_height` in bounded `MAX_SUB_SCAN_PROBES` chunks without ever
+/// rewinding or looping. Saves completed-height progress to `sub_path` even on RPC error (e.g.
+/// 429 rate-limit). Returns `Ok((found_funded, completed_full_scan))`.
+fn scan_subscription_successor_chain(
+    sub_path: &Path,
+    st: &mut SubscriptionState,
+    rpc: &dyn NoidRpc,
+    tip: u64,
+) -> Result<(bool, bool), String> {
+    let max_h = tip.min(st.recover_at.saturating_sub(1));
+    if st.next_due_height > max_h || st.period_blocks == 0 {
+        return Ok((false, true));
+    }
+    let start_h = st
+        .last_scanned_height
+        .map(|lh| lh.saturating_add(1).max(st.next_due_height))
+        .unwrap_or(st.next_due_height);
+    if start_h > max_h {
+        return Ok((false, true));
+    }
+
+    let cur = st.decode_current_opening()?;
+    let mut probes: usize = 0;
+    let mut last_completed_h: Option<u64> = None;
+
+    for h in start_h..=max_h {
+        let max_k = ((h - st.next_due_height) / st.period_blocks)
+            .saturating_add(1)
+            .min(MAX_SUB_SCAN_K);
+        let needed = max_k as usize;
+        if probes > 0 && probes.saturating_add(needed) > MAX_SUB_SCAN_PROBES {
+            st.last_scanned_height = Some(h.saturating_sub(1));
+            return Ok((false, false));
+        }
+        for k in 1..=max_k {
+            if let Ok(succ) = derive_subscription_at_step(&cur, k, h, st.period_blocks) {
+                if let Ok(raw) = succ.to_bytes() {
+                    let succ_hex = hex::encode(raw);
+                    let succ_slots = match rpc_object_instances(rpc, &succ_hex) {
+                        Ok(slots) => slots,
+                        Err(e) => {
+                            if let Some(done_h) = last_completed_h {
+                                st.last_scanned_height = Some(done_h);
+                                let _ = st.save(sub_path, false);
+                            }
+                            return Err(format!("scan sub successor (k={k}, h={h}): {e}"));
+                        }
+                    };
+                    probes += 1;
+                    if !succ_slots.is_empty() {
+                        verify_subscription_invariance(&succ, &cur)?;
+                        let [claims, next_due] = subscription_counters(&succ);
+                        st.current_opening_hex = succ_hex;
+                        st.current_root_address = succ.root().to_bech32();
+                        st.claims_paid = claims;
+                        st.next_due_height = next_due;
+                        st.tracked_balance_micronoid = checked_slot_sum(&succ_slots)?;
+                        st.ever_funded = true;
+                        st.last_scanned_height = None;
+                        return Ok((true, false));
+                    }
+                }
+            }
+        }
+        last_completed_h = Some(h);
+        if probes >= MAX_SUB_SCAN_PROBES && h < max_h {
+            st.last_scanned_height = Some(h);
+            return Ok((false, false));
+        }
+    }
+    st.last_scanned_height = Some(max_h);
+    Ok((false, true))
 }
 
 pub fn status_subscription(
@@ -838,6 +1188,7 @@ pub fn status_subscription(
 ) -> Result<SubStatusReport, String> {
     let _lock = lock_vault_file(sub_path, DEFAULT_LOCK_TIMEOUT)?;
     let mut st = SubscriptionState::load(sub_path)?;
+    let mut pending_confirmations: Option<u64> = None;
     if let Some(r) = rpc {
         let tip = rpc_block_count(r).map_err(|e| format!("sub blockCount: {e}"))?;
         if tip < st.last_noid_tip {
@@ -848,65 +1199,125 @@ pub fn status_subscription(
         }
         st.last_noid_tip = tip;
 
-        if let Some(pend) = st.pending_tx.clone() {
+        if let Some(mut pend) = st.pending_tx.clone() {
             if let Some(info) = rpc_get_tx(r, &pend.txid).map_err(|e| format!("getTx: {e}"))? {
-                if is_tx_final(&info, tip) {
+                let canonical = is_tx_canonical(r, &info)
+                    .map_err(|e| format!("sub blockHash check: {e}"))?;
+                if info.confirmed && canonical {
+                    pend.inclusion_height = info.inclusion_height;
+                    pending_confirmations = Some(tx_confirmations(&info, tip));
+                    if is_tx_final(&info, tip) {
+                        if pend.action == "pull" {
+                            let nh = pend.next_opening_hex.ok_or_else(|| {
+                                "corrupt pending pull missing next_opening_hex".to_string()
+                            })?;
+                            let raw = validate_canonical_lower_hex(
+                                "sub.next_opening",
+                                &nh,
+                                MM_VAULT_OPENING_BYTES,
+                            )?;
+                            let nop = ObjectOpening::from_bytes(&raw)
+                                .map_err(|e| format!("decode sub successor: {e:?}"))?;
+                            check_subscription_opening(&nop)?;
+                            let cur = st.decode_current_opening()?;
+                            verify_subscription_invariance(&nop, &cur)?;
+                            let slots = rpc_object_instances(r, &nh)
+                                .map_err(|e| format!("verify sub successor: {e}"))?;
+                            if slots.is_empty() {
+                                return Err(
+                                    "RPC confirmed pull tx but successor UTXO not found on-chain; refusing blind state advance"
+                                        .to_string(),
+                                );
+                            }
+                            let [claims, next_due] = subscription_counters(&nop);
+                            st.current_opening_hex = nh;
+                            st.current_root_address = nop.root().to_bech32();
+                            st.claims_paid = claims;
+                            st.next_due_height = next_due;
+                            st.tracked_balance_micronoid = checked_slot_sum(&slots)?;
+                            st.ever_funded = true;
+                            st.last_scanned_height = None;
+                            st.pending_tx = None;
+                            pending_confirmations = None;
+                        } else {
+                            let rem = rpc_object_instances(r, &st.current_opening_hex)
+                                .map_err(|e| format!("verify sub close: {e}"))?;
+                            st.pending_tx = None;
+                            pending_confirmations = None;
+                            if rem.is_empty() {
+                                st.closed = true;
+                                st.tracked_balance_micronoid = 0;
+                            } else {
+                                st.tracked_balance_micronoid = checked_slot_sum(&rem)?;
+                                st.ever_funded = true;
+                            }
+                        }
+                    } else {
+                        st.pending_tx = Some(pend);
+                    }
+                } else {
+                    if info.confirmed && !canonical {
+                        pend.inclusion_height = None;
+                        st.pending_tx = Some(pend);
+                    }
+                    pending_confirmations = Some(0);
+                }
+            } else if tip >= pend.created_height.saturating_add(NOID_FINALITY_DEPTH)
+                && pend
+                    .inclusion_height
+                    .is_none_or(|inc| tip >= inc.saturating_add(NOID_FINALITY_DEPTH - 1))
+            {
+                // H-2: Never clear pending tx while still live in mempool.
+                let in_mempool = rpc_tx_in_mempool(r, &pend.txid)
+                    .map_err(|e| format!("sub getMempoolEntry: {e}"))?;
+                if in_mempool != Some(true) {
+                    let cur_slots = rpc_object_instances(r, &st.current_opening_hex)
+                        .map_err(|e| format!("reconcile sub current: {e}"))?;
                     if pend.action == "pull" {
-                        let nh = pend.next_opening_hex.ok_or_else(|| {
+                        let nh = pend.next_opening_hex.clone().ok_or_else(|| {
                             "corrupt pending pull missing next_opening_hex".to_string()
                         })?;
-                        let raw = validate_canonical_lower_hex(
-                            "sub.next_opening",
-                            &nh,
-                            MM_VAULT_OPENING_BYTES,
-                        )?;
-                        let nop = ObjectOpening::from_bytes(&raw)
-                            .map_err(|e| format!("decode sub successor: {e:?}"))?;
-                        check_subscription_opening(&nop)?;
-                        let cur = st.decode_current_opening()?;
-                        verify_subscription_invariance(&nop, &cur)?;
-                        let slots = rpc_object_instances(r, &nh)
-                            .map_err(|e| format!("verify sub successor: {e}"))?;
-                        if slots.is_empty() {
-                            return Err(
-                                "RPC confirmed pull tx but successor UTXO not found on-chain; refusing blind state advance"
-                                    .to_string(),
-                            );
+                        let succ_slots = rpc_object_instances(r, &nh)
+                            .map_err(|e| format!("reconcile sub successor: {e}"))?;
+                        if !succ_slots.is_empty() && cur_slots.is_empty() {
+                            // H-1: Pruned pull finalized on chain -> advance to successor!
+                            let raw = validate_canonical_lower_hex(
+                                "sub.next_opening",
+                                &nh,
+                                MM_VAULT_OPENING_BYTES,
+                            )?;
+                            let nop = ObjectOpening::from_bytes(&raw)
+                                .map_err(|e| format!("decode sub successor: {e:?}"))?;
+                            check_subscription_opening(&nop)?;
+                            let cur = st.decode_current_opening()?;
+                            verify_subscription_invariance(&nop, &cur)?;
+                            let [claims, next_due] = subscription_counters(&nop);
+                            st.current_opening_hex = nh;
+                            st.current_root_address = nop.root().to_bech32();
+                            st.claims_paid = claims;
+                            st.next_due_height = next_due;
+                            st.tracked_balance_micronoid = checked_slot_sum(&succ_slots)?;
+                            st.ever_funded = true;
+                            st.last_scanned_height = None;
+                            st.pending_tx = None;
+                        } else if succ_slots.is_empty() && !cur_slots.is_empty() {
+                            st.pending_tx = None;
+                            st.tracked_balance_micronoid = checked_slot_sum(&cur_slots)?;
                         }
-                        let [claims, next_due] = subscription_counters(&nop);
-                        st.current_opening_hex = nh;
-                        st.current_root_address = nop.root().to_bech32();
-                        st.claims_paid = claims;
-                        st.next_due_height = next_due;
-                        st.tracked_balance_micronoid = checked_slot_sum(&slots)?;
+                    } else if cur_slots.is_empty() {
+                        // H-1: Pruned cancel finalized on chain -> close!
+                        st.closed = true;
+                        st.tracked_balance_micronoid = 0;
                         st.pending_tx = None;
                     } else {
-                        let rem = rpc_object_instances(r, &st.current_opening_hex)
-                            .map_err(|e| format!("verify sub close: {e}"))?;
                         st.pending_tx = None;
-                        if rem.is_empty() {
-                            st.closed = true;
-                            st.tracked_balance_micronoid = 0;
-                        } else {
-                            st.tracked_balance_micronoid = checked_slot_sum(&rem)?;
-                        }
+                        st.tracked_balance_micronoid = checked_slot_sum(&cur_slots)?;
                     }
-                }
-            } else if tip >= pend.created_height.saturating_add(NOID_FINALITY_DEPTH) {
-                let succ_exists = if let Some(ref nh) = pend.next_opening_hex {
-                    !rpc_object_instances(r, nh)
-                        .map_err(|e| format!("reconcile sub successor: {e}"))?
-                        .is_empty()
                 } else {
-                    false
-                };
-                if !succ_exists {
-                    let rem = rpc_object_instances(r, &st.current_opening_hex)
-                        .map_err(|e| format!("reconcile sub: {e}"))?;
-                    if !rem.is_empty() {
-                        st.pending_tx = None;
-                    }
+                    pending_confirmations = Some(0);
                 }
+            } else {
+                pending_confirmations = Some(0);
             }
         }
 
@@ -916,38 +1327,18 @@ pub fn status_subscription(
             let sum = checked_slot_sum(&slots)?;
             if sum > 0 {
                 st.tracked_balance_micronoid = sum;
-            } else if st.tracked_balance_micronoid > 0 && tip >= st.next_due_height {
-                // C-2: Payer-side automatic successor discovery when provider pulled independently on L1.
-                let mut advanced = false;
-                let max_h = tip
-                    .min(st.next_due_height.saturating_add(AUTO_SUCCESSOR_SCAN_WINDOW))
-                    .min(st.recover_at.saturating_sub(1));
-                let cur = st.decode_current_opening()?;
-                if st.next_due_height <= max_h {
-                    for h in st.next_due_height..=max_h {
-                        if let Ok(succ) = derive_subscription_successor(&cur, h, st.period_blocks) {
-                            if let Ok(raw) = succ.to_bytes() {
-                                let succ_hex = hex::encode(raw);
-                                let succ_slots = rpc_object_instances(r, &succ_hex)
-                                    .map_err(|e| format!("scan sub successor at {h}: {e}"))?;
-                                if !succ_slots.is_empty() {
-                                    let [claims, next_due] = subscription_counters(&succ);
-                                    st.current_opening_hex = succ_hex;
-                                    st.current_root_address = succ.root().to_bech32();
-                                    st.claims_paid = claims;
-                                    st.next_due_height = next_due;
-                                    st.tracked_balance_micronoid = checked_slot_sum(&succ_slots)?;
-                                    advanced = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                if !advanced {
+                st.ever_funded = true;
+                st.last_scanned_height = None;
+            } else if (st.tracked_balance_micronoid > 0 || st.ever_funded || st.claims_paid > 0)
+                && tip >= st.next_due_height
+            {
+                let (found, completed) =
+                    scan_subscription_successor_chain(sub_path, &mut st, r, tip)?;
+                if !found && completed && tip >= st.recover_at {
+                    // Exhaustive scan up to recover_at found no live successor anywhere in chain.
                     st.tracked_balance_micronoid = 0;
                 }
-            } else {
+            } else if !st.ever_funded && st.claims_paid == 0 {
                 st.tracked_balance_micronoid = 0;
             }
         }
@@ -974,6 +1365,8 @@ pub fn status_subscription(
         balance_micronoid: st.tracked_balance_micronoid,
         closed: st.closed,
         pending_txid: st.pending_tx.map(|p| p.txid),
+        pending_confirmations,
+        finality_target: NOID_FINALITY_DEPTH,
     })
 }
 
@@ -983,6 +1376,16 @@ pub fn cancel_subscription(
     rpc: &dyn NoidRpc,
     payer_wallet: Option<(&WalletFile, &Passphrase)>,
     dry_run: bool,
+) -> Result<ContractActionReport, String> {
+    cancel_subscription_with_backup(sub_path, rpc, payer_wallet, dry_run, None)
+}
+
+pub fn cancel_subscription_with_backup(
+    sub_path: &Path,
+    rpc: &dyn NoidRpc,
+    payer_wallet: Option<(&WalletFile, &Passphrase)>,
+    dry_run: bool,
+    auto_backup: Option<ContractBackupConfig<'_>>,
 ) -> Result<ContractActionReport, String> {
     let _lock = lock_vault_file(sub_path, DEFAULT_LOCK_TIMEOUT)?;
     let mut st = SubscriptionState::load(sub_path)?;
@@ -994,8 +1397,27 @@ pub fn cancel_subscription(
     }
     let tip = rpc_block_count(rpc).map_err(|e| format!("blockCount: {e}"))?;
     let call_height = tip.saturating_add(1);
-    let slots = rpc_object_instances(rpc, &st.current_opening_hex)
+    let mut slots = rpc_object_instances(rpc, &st.current_opening_hex)
         .map_err(|e| format!("getObjectInstances: {e}"))?;
+    // H-5: If current opening is empty (provider pulled independently), scan successor chain before cancelling!
+    let mut scan_in_progress = false;
+    if slots.is_empty() && tip >= st.next_due_height {
+        st.last_noid_tip = st.last_noid_tip.max(tip);
+        let prev_scanned = st.last_scanned_height;
+        let (found, completed) = scan_subscription_successor_chain(sub_path, &mut st, rpc, tip)?;
+        if found {
+            st.save(sub_path, false)?;
+            slots = rpc_object_instances(rpc, &st.current_opening_hex)
+                .map_err(|e| format!("getObjectInstances: {e}"))?;
+        } else {
+            if !completed {
+                scan_in_progress = true;
+            }
+            if st.last_scanned_height != prev_scanned {
+                st.save(sub_path, false)?;
+            }
+        }
+    }
     let slot_opt = slots.into_iter().max_by_key(|s| s.amount);
     let balance = slot_opt
         .as_ref()
@@ -1023,11 +1445,30 @@ pub fn cancel_subscription(
                 amount_micronoid: balance.saturating_sub(est_fee),
                 fee_micronoid: est_fee,
                 message: msg,
+                backup_refreshed: false,
+                last_backup_at: None,
             });
         }
         return Err(msg);
     }
     if dry_run {
+        if slot_opt.is_none() && scan_in_progress {
+            let scanned = st.last_scanned_height.unwrap_or(st.next_due_height);
+            return Ok(ContractActionReport {
+                ok: false,
+                dry_run: true,
+                action: "cancel".to_string(),
+                status: "scan_in_progress".to_string(),
+                txid: None,
+                amount_micronoid: 0,
+                fee_micronoid: est_fee,
+                message: format!(
+                    "subscription successor scan still in progress (scanned up to height {scanned} of tip {tip}); run sync or cancel again to continue"
+                ),
+                backup_refreshed: false,
+                last_backup_at: None,
+            });
+        }
         return Ok(ContractActionReport {
             ok: true,
             dry_run: true,
@@ -1040,74 +1481,143 @@ pub fn cancel_subscription(
                 "Ready to close subscription and sweep {} μNOID",
                 balance.saturating_sub(est_fee)
             ),
+            backup_refreshed: false,
+            last_backup_at: None,
         });
     }
 
-    let slot = slot_opt.ok_or_else(|| "no funded subscription UTXO on chain".to_string())?;
+    let slot = slot_opt.ok_or_else(|| {
+        if scan_in_progress {
+            let scanned = st.last_scanned_height.unwrap_or(st.next_due_height);
+            format!(
+                "subscription successor scan still in progress (scanned up to height {scanned} of tip {tip}); run sync or cancel again to continue"
+            )
+        } else {
+            "no funded subscription UTXO on chain".to_string()
+        }
+    })?;
     let opening = st.decode_current_opening()?;
     let anchor = rpc_epoch_anchor(rpc).map_err(|e| format!("getEpochAnchor: {e}"))?;
-    let out_slot = slot
-        .slot_index
-        .checked_add(1)
-        .ok_or_else(|| "slot_index overflow".to_string())?;
     let (wf, pass) = payer_wallet.ok_or_else(|| "payer wallet & passphrase required".to_string())?;
     let wkey = wf.unlock(pass)?;
     if wkey.address().to_bech32() != st.payer_address {
         return Err("unlocked wallet does not match subscription payer_address".to_string());
     }
-    let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
-    let proven = prove_subscription_cancel(
-        &opening,
-        TxInput {
-            slot_index: slot.slot_index,
-            creation_id: slot.creation_id,
-            amount: slot.amount,
-        },
-        out_slot,
-        est_fee,
-        anchor,
-        call_height,
-        &mut *secret,
-    )?;
 
-    let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
-    let intent_hex = hex::encode(&intent_bytes);
-    st.last_noid_tip = tip;
-    st.pending_tx = Some(PendingContractTx {
-        action: "cancel".to_string(),
-        txid: local_txid.clone(),
-        intent_hex: intent_hex.clone(),
-        amount_micronoid: proven.swept_amount,
-        fee_micronoid: est_fee,
-        created_height: call_height,
-        next_opening_hex: None,
-        created_at_unix: system_now_unix(),
-    });
-    st.save(sub_path, false)?;
+    // C-3: Non-adjacent empty slot allocation with up to 6 automatic retries on slot conflict.
+    let mut exclude_slots: Vec<u32> = Vec::new();
+    for attempt in 0..MAX_SLOT_CONFLICT_RETRIES {
+        let picked = pick_output_slots(rpc, 1, slot.slot_index, &exclude_slots, attempt)?;
+        let out_slot = picked[0];
 
-    match rpc_submit_tx_intent(rpc, &intent_hex) {
-        Ok(node_txid) => {
-            if node_txid != local_txid {
-                return Err("RPC returned mismatched subscription cancel txid".to_string());
+        let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
+        let proven = prove_subscription_cancel(
+            &opening,
+            TxInput {
+                slot_index: slot.slot_index,
+                creation_id: slot.creation_id,
+                amount: slot.amount,
+            },
+            out_slot,
+            est_fee,
+            anchor,
+            call_height,
+            &mut *secret,
+        )?;
+
+        let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
+        let intent_hex = hex::encode(&intent_bytes);
+        st.last_noid_tip = tip;
+        st.pending_tx = Some(PendingContractTx {
+            action: "cancel".to_string(),
+            txid: local_txid.clone(),
+            intent_hex: intent_hex.clone(),
+            amount_micronoid: proven.swept_amount,
+            fee_micronoid: est_fee,
+            created_height: call_height,
+            inclusion_height: None,
+            next_opening_hex: None,
+            created_at_unix: system_now_unix(),
+        });
+        st.save(sub_path, false)?;
+
+        let (backup_refreshed, last_backup_at) = if let Some(cfg) = auto_backup {
+            match refresh_vault_backup_for_contract(cfg) {
+                Ok(ts) => (true, Some(ts)),
+                Err(e) => {
+                    st.pending_tx = None;
+                    let _ = st.save(sub_path, false);
+                    return Err(format!(
+                        "pre-broadcast subscription cancel .no1dbackup refresh failed (aborted): {e}"
+                    ));
+                }
             }
-            Ok(ContractActionReport {
-                ok: true,
-                dry_run: false,
-                action: "cancel".to_string(),
-                status: "submitted".to_string(),
-                txid: Some(local_txid),
-                amount_micronoid: proven.swept_amount,
-                fee_micronoid: est_fee,
-                message: "Subscription sweep submitted; awaiting 18-block finality".to_string(),
-            })
+        } else {
+            (false, None)
+        };
+
+        match rpc_submit_tx_intent(rpc, &intent_hex) {
+            Ok(node_txid) => {
+                if node_txid != local_txid {
+                    return Err("RPC returned mismatched subscription cancel txid".to_string());
+                }
+                return Ok(ContractActionReport {
+                    ok: true,
+                    dry_run: false,
+                    action: "cancel".to_string(),
+                    status: "submitted".to_string(),
+                    txid: Some(local_txid),
+                    amount_micronoid: proven.swept_amount,
+                    fee_micronoid: est_fee,
+                    message: "Subscription sweep submitted; awaiting 18-block finality".to_string(),
+                    backup_refreshed,
+                    last_backup_at,
+                });
+            }
+            Err(RpcError::NotSent(e)) => {
+                st.pending_tx = None;
+                let _ = st.save(sub_path, false);
+                return Err(format!("subscription cancel NOT sent: {e}"));
+            }
+            Err(RpcError::Remote { code, message }) => {
+                let uncertain = is_uncertain_remote_error(code, &message);
+                let in_mempool = match rpc_tx_in_mempool(rpc, &local_txid) {
+                    Ok(Some(true)) => true,
+                    Ok(Some(false)) | Ok(None) => false,
+                    Err(_) => true,
+                };
+                if uncertain || in_mempool {
+                    return Err(format!(
+                        "subscription cancel broadcast uncertain (pending_tx preserved): rpc {code}: {message}"
+                    ));
+                }
+                let not_in_chain = matches!(rpc_get_tx(rpc, &local_txid), Ok(None));
+                let still_unspent = rpc_object_instances(rpc, &st.current_opening_hex)
+                    .map(|v| {
+                        v.iter().any(|s| {
+                            s.slot_index == slot.slot_index && s.creation_id == slot.creation_id
+                        })
+                    })
+                    .unwrap_or(false);
+                if not_in_chain && still_unspent {
+                    st.pending_tx = None;
+                    let _ = st.save(sub_path, false);
+                    if is_slot_conflict_error(&message) && attempt + 1 < MAX_SLOT_CONFLICT_RETRIES {
+                        exclude_slots.push(out_slot);
+                        continue;
+                    }
+                    return Err(format!(
+                        "node rejected subscription cancel (rpc {code}: {message}); pending_tx cleared safely"
+                    ));
+                }
+                return Err(format!(
+                    "node returned rpc error ({code}: {message}); pending_tx preserved"
+                ));
+            }
+            Err(e) => return Err(format!("subscription cancel broadcast uncertain: {e}")),
         }
-        Err(crate::rpc::RpcError::NotSent(e)) => {
-            st.pending_tx = None;
-            let _ = st.save(sub_path, false);
-            Err(format!("subscription cancel NOT sent: {e}"))
-        }
-        Err(e) => Err(format!("subscription cancel broadcast uncertain: {e}")),
     }
+    Err("subscription cancel failed after exhausting output slot retries".to_string())
 }
 
 /// Provider pulls ONE exact scheduled payment when `height >= next_due_height`.
@@ -1115,6 +1625,15 @@ pub fn pull_subscription(
     sub_path: &Path,
     rpc: &dyn NoidRpc,
     provider_wallet: (&WalletFile, &Passphrase),
+) -> Result<ContractActionReport, String> {
+    pull_subscription_with_backup(sub_path, rpc, provider_wallet, None)
+}
+
+pub fn pull_subscription_with_backup(
+    sub_path: &Path,
+    rpc: &dyn NoidRpc,
+    provider_wallet: (&WalletFile, &Passphrase),
+    auto_backup: Option<ContractBackupConfig<'_>>,
 ) -> Result<ContractActionReport, String> {
     let _lock = lock_vault_file(sub_path, DEFAULT_LOCK_TIMEOUT)?;
     let mut st = SubscriptionState::load(sub_path)?;
@@ -1137,14 +1656,6 @@ pub fn pull_subscription(
     }
     let opening = st.decode_current_opening()?;
     let anchor = rpc_epoch_anchor(rpc).map_err(|e| format!("getEpochAnchor: {e}"))?;
-    let succ_slot = slot
-        .slot_index
-        .checked_add(1)
-        .ok_or_else(|| "slot_index overflow".to_string())?;
-    let pay_slot = slot
-        .slot_index
-        .checked_add(2)
-        .ok_or_else(|| "slot_index overflow".to_string())?;
     let next_cid = slot
         .creation_id
         .checked_add(1)
@@ -1155,69 +1666,135 @@ pub fn pull_subscription(
     if wkey.address().to_bech32() != st.provider_address {
         return Err("unlocked wallet does not match subscription provider_address".to_string());
     }
-    let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
-    let proven = prove_subscription_pull(
-        &opening,
-        TxInput {
-            slot_index: slot.slot_index,
-            creation_id: slot.creation_id,
-            amount: slot.amount,
-        },
-        succ_slot,
-        pay_slot,
-        st.payment_micronoid,
-        est_fee,
-        anchor,
-        call_height,
-        &mut *secret,
-        next_cid,
-    )?;
 
-    let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
-    let intent_hex = hex::encode(&intent_bytes);
-    let next_op_hex = hex::encode(
-        proven
-            .successor
-            .to_bytes()
-            .map_err(|e| format!("encode sub successor: {e:?}"))?,
-    );
+    // C-3: Non-adjacent empty slot allocation with up to 6 automatic retries on slot conflict.
+    let mut exclude_slots: Vec<u32> = Vec::new();
+    for attempt in 0..MAX_SLOT_CONFLICT_RETRIES {
+        let picked = pick_output_slots(rpc, 2, slot.slot_index, &exclude_slots, attempt)?;
+        let succ_slot = picked[0];
+        let pay_slot = picked[1];
 
-    st.last_noid_tip = tip;
-    st.pending_tx = Some(PendingContractTx {
-        action: "pull".to_string(),
-        txid: local_txid.clone(),
-        intent_hex: intent_hex.clone(),
-        amount_micronoid: st.payment_micronoid,
-        fee_micronoid: est_fee,
-        created_height: call_height,
-        next_opening_hex: Some(next_op_hex),
-        created_at_unix: system_now_unix(),
-    });
-    st.save(sub_path, false)?;
+        let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
+        let proven = prove_subscription_pull(
+            &opening,
+            TxInput {
+                slot_index: slot.slot_index,
+                creation_id: slot.creation_id,
+                amount: slot.amount,
+            },
+            succ_slot,
+            pay_slot,
+            st.payment_micronoid,
+            est_fee,
+            anchor,
+            call_height,
+            &mut *secret,
+            next_cid,
+        )?;
 
-    match rpc_submit_tx_intent(rpc, &intent_hex) {
-        Ok(node_txid) => {
-            if node_txid != local_txid {
-                return Err("RPC returned mismatched subscription pull txid".to_string());
+        let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
+        let intent_hex = hex::encode(&intent_bytes);
+        let next_op_hex = hex::encode(
+            proven
+                .successor
+                .to_bytes()
+                .map_err(|e| format!("encode sub successor: {e:?}"))?,
+        );
+
+        st.last_noid_tip = tip;
+        st.ever_funded = true;
+        st.pending_tx = Some(PendingContractTx {
+            action: "pull".to_string(),
+            txid: local_txid.clone(),
+            intent_hex: intent_hex.clone(),
+            amount_micronoid: st.payment_micronoid,
+            fee_micronoid: est_fee,
+            created_height: call_height,
+            inclusion_height: None,
+            next_opening_hex: Some(next_op_hex),
+            created_at_unix: system_now_unix(),
+        });
+        st.save(sub_path, false)?;
+
+        let (backup_refreshed, last_backup_at) = if let Some(cfg) = auto_backup {
+            match refresh_vault_backup_for_contract(cfg) {
+                Ok(ts) => (true, Some(ts)),
+                Err(e) => {
+                    st.pending_tx = None;
+                    let _ = st.save(sub_path, false);
+                    return Err(format!(
+                        "pre-broadcast subscription pull .no1dbackup refresh failed (aborted): {e}"
+                    ));
+                }
             }
-            Ok(ContractActionReport {
-                ok: true,
-                dry_run: false,
-                action: "pull".to_string(),
-                status: "submitted".to_string(),
-                txid: Some(local_txid),
-                amount_micronoid: st.payment_micronoid,
-                fee_micronoid: est_fee,
-                message: "Subscription payment pull submitted; awaiting 18-block finality".to_string(),
-            })
+        } else {
+            (false, None)
+        };
+
+        match rpc_submit_tx_intent(rpc, &intent_hex) {
+            Ok(node_txid) => {
+                if node_txid != local_txid {
+                    return Err("RPC returned mismatched subscription pull txid".to_string());
+                }
+                return Ok(ContractActionReport {
+                    ok: true,
+                    dry_run: false,
+                    action: "pull".to_string(),
+                    status: "submitted".to_string(),
+                    txid: Some(local_txid),
+                    amount_micronoid: st.payment_micronoid,
+                    fee_micronoid: est_fee,
+                    message: "Subscription payment pull submitted; awaiting 18-block finality"
+                        .to_string(),
+                    backup_refreshed,
+                    last_backup_at,
+                });
+            }
+            Err(RpcError::NotSent(e)) => {
+                st.pending_tx = None;
+                let _ = st.save(sub_path, false);
+                return Err(format!("subscription pull NOT sent: {e}"));
+            }
+            Err(RpcError::Remote { code, message }) => {
+                let uncertain = is_uncertain_remote_error(code, &message);
+                let in_mempool = match rpc_tx_in_mempool(rpc, &local_txid) {
+                    Ok(Some(true)) => true,
+                    Ok(Some(false)) | Ok(None) => false,
+                    Err(_) => true,
+                };
+                if uncertain || in_mempool {
+                    return Err(format!(
+                        "subscription pull broadcast uncertain (pending_tx preserved): rpc {code}: {message}"
+                    ));
+                }
+                let not_in_chain = matches!(rpc_get_tx(rpc, &local_txid), Ok(None));
+                let still_unspent = rpc_object_instances(rpc, &st.current_opening_hex)
+                    .map(|v| {
+                        v.iter().any(|s| {
+                            s.slot_index == slot.slot_index && s.creation_id == slot.creation_id
+                        })
+                    })
+                    .unwrap_or(false);
+                if not_in_chain && still_unspent {
+                    st.pending_tx = None;
+                    let _ = st.save(sub_path, false);
+                    if is_slot_conflict_error(&message) && attempt + 1 < MAX_SLOT_CONFLICT_RETRIES {
+                        exclude_slots.push(succ_slot);
+                        exclude_slots.push(pay_slot);
+                        continue;
+                    }
+                    return Err(format!(
+                        "node rejected subscription pull (rpc {code}: {message}); pending_tx cleared safely"
+                    ));
+                }
+                return Err(format!(
+                    "node returned rpc error ({code}: {message}); pending_tx preserved"
+                ));
+            }
+            Err(e) => return Err(format!("subscription pull broadcast uncertain: {e}")),
         }
-        Err(crate::rpc::RpcError::NotSent(e)) => {
-            st.pending_tx = None;
-            let _ = st.save(sub_path, false);
-            Err(format!("subscription pull NOT sent: {e}"))
-        }
-        Err(e) => Err(format!("subscription pull broadcast uncertain: {e}")),
     }
+    Err("subscription pull failed after exhausting output slot retries".to_string())
 }
 
 /// C-2: Explicit payer-side resync of a subscription's successor opening after an independent
@@ -1262,6 +1839,8 @@ pub fn sync_subscription_successor(
     st.claims_paid = claims;
     st.next_due_height = next_due;
     st.tracked_balance_micronoid = checked_slot_sum(&slots)?;
+    st.ever_funded = true;
+    st.last_scanned_height = None;
     st.last_noid_tip = tip;
     st.save(sub_path, false)?;
 
@@ -1284,5 +1863,7 @@ pub fn sync_subscription_successor(
         balance_micronoid: st.tracked_balance_micronoid,
         closed: st.closed,
         pending_txid: None,
+        pending_confirmations: None,
+        finality_target: NOID_FINALITY_DEPTH,
     })
 }

@@ -24,8 +24,10 @@ use crate::fs_hardening::{
     write_atomic_0600,
 };
 use crate::rpc::{
-    is_tx_final, rpc_block_count, rpc_epoch_anchor, rpc_estimate_fee, rpc_get_tx,
-    rpc_object_instances, rpc_submit_tx_intent, NoidRpc,
+    is_slot_conflict_error, is_tx_canonical, is_tx_final, is_uncertain_remote_error,
+    pick_output_slots, rpc_block_count, rpc_epoch_anchor, rpc_estimate_fee, rpc_get_tx,
+    rpc_object_instances, rpc_submit_tx_intent, rpc_tx_in_mempool, tx_confirmations, NoidRpc,
+    RpcError, MAX_SLOT_CONFLICT_RETRIES,
 };
 use crate::secret::{
     open_bytes, seal_bytes, sha256_hex, KdfParams, Passphrase, SealedBlob, WalletFile,
@@ -43,6 +45,8 @@ pub struct PendingBunkerUnlock {
     pub amount_micronoid: u64,
     pub fee_micronoid: u64,
     pub created_height: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inclusion_height: Option<u64>,
     pub created_at_unix: u64,
 }
 
@@ -284,6 +288,9 @@ pub struct BunkerStatusReport {
     pub balance_micronoid: u64,
     pub closed: bool,
     pub pending_txid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_confirmations: Option<u64>,
+    pub finality_target: u64,
 }
 
 pub fn status_bunker(
@@ -292,29 +299,70 @@ pub fn status_bunker(
 ) -> Result<BunkerStatusReport, String> {
     let _lock = lock_vault_file(bunker_path, DEFAULT_LOCK_TIMEOUT)?;
     let mut st = BunkerState::load(bunker_path)?;
+    let mut pending_confirmations: Option<u64> = None;
     if let Some(r) = rpc {
         let tip = rpc_block_count(r).map_err(|e| format!("bunker blockCount: {e}"))?;
+        // L-13: Guard against RPC tip regression.
+        if tip < st.last_noid_tip {
+            return Err(format!(
+                "RPC tip regressed from {} to {tip}; refusing to update bunker state",
+                st.last_noid_tip
+            ));
+        }
         st.last_noid_tip = tip;
 
-        if let Some(pend) = st.pending_unlock.clone() {
+        if let Some(mut pend) = st.pending_unlock.clone() {
             if let Some(info) = rpc_get_tx(r, &pend.txid).map_err(|e| format!("getTx: {e}"))? {
-                if is_tx_final(&info, tip) {
+                let canonical = is_tx_canonical(r, &info)
+                    .map_err(|e| format!("bunker blockHash check: {e}"))?;
+                if info.confirmed && canonical {
+                    pend.inclusion_height = info.inclusion_height;
+                    pending_confirmations = Some(tx_confirmations(&info, tip));
+                    if is_tx_final(&info, tip) {
+                        let rem = rpc_object_instances(r, &st.opening_hex)
+                            .map_err(|e| format!("getObjectInstances: {e}"))?;
+                        st.pending_unlock = None;
+                        pending_confirmations = None;
+                        if rem.is_empty() {
+                            st.closed = true;
+                            st.tracked_balance_micronoid = 0;
+                        } else {
+                            st.tracked_balance_micronoid = rem.iter().map(|s| s.amount).sum();
+                        }
+                    } else {
+                        st.pending_unlock = Some(pend);
+                    }
+                } else {
+                    if info.confirmed && !canonical {
+                        pend.inclusion_height = None;
+                        st.pending_unlock = Some(pend);
+                    }
+                    pending_confirmations = Some(0);
+                }
+            } else if tip >= pend.created_height.saturating_add(NOID_FINALITY_DEPTH)
+                && pend
+                    .inclusion_height
+                    .is_none_or(|inc| tip >= inc.saturating_add(NOID_FINALITY_DEPTH - 1))
+            {
+                // H-2: Never clear pending unlock while it is still live in mempool.
+                let in_mempool = rpc_tx_in_mempool(r, &pend.txid)
+                    .map_err(|e| format!("bunker getMempoolEntry: {e}"))?;
+                if in_mempool != Some(true) {
                     let rem = rpc_object_instances(r, &st.opening_hex)
-                        .map_err(|e| format!("getObjectInstances: {e}"))?;
+                        .map_err(|e| format!("reconcile bunker: {e}"))?;
                     st.pending_unlock = None;
                     if rem.is_empty() {
+                        // H-1 / L-13: Tx pruned after ~42 blocks and bunker UTXO is gone -> closed!
                         st.closed = true;
                         st.tracked_balance_micronoid = 0;
                     } else {
                         st.tracked_balance_micronoid = rem.iter().map(|s| s.amount).sum();
                     }
+                } else {
+                    pending_confirmations = Some(0);
                 }
-            } else if tip >= pend.created_height.saturating_add(NOID_FINALITY_DEPTH) {
-                let rem = rpc_object_instances(r, &st.opening_hex)
-                    .map_err(|e| format!("reconcile bunker: {e}"))?;
-                if !rem.is_empty() {
-                    st.pending_unlock = None;
-                }
+            } else {
+                pending_confirmations = Some(0);
             }
         }
 
@@ -341,6 +389,8 @@ pub fn status_bunker(
         balance_micronoid: st.tracked_balance_micronoid,
         closed: st.closed,
         pending_txid: st.pending_unlock.map(|p| p.txid),
+        pending_confirmations,
+        finality_target: NOID_FINALITY_DEPTH,
     })
 }
 
@@ -376,6 +426,12 @@ pub fn unlock_bunker(
         return Err("bunker unlock is already in flight; run bunker status to sync".to_string());
     }
     let tip = rpc_block_count(rpc).map_err(|e| format!("blockCount: {e}"))?;
+    if tip < st.last_noid_tip {
+        return Err(format!(
+            "RPC tip regressed from {} to {tip}; refusing bunker unlock",
+            st.last_noid_tip
+        ));
+    }
     let call_height = tip.saturating_add(1);
     let slots = rpc_object_instances(rpc, &st.opening_hex)
         .map_err(|e| format!("getObjectInstances: {e}"))?;
@@ -440,71 +496,108 @@ pub fn unlock_bunker(
     let slot = slot_opt.ok_or_else(|| "no funded bunker UTXO on chain".to_string())?;
     let opening = st.decode_opening()?;
     let anchor = rpc_epoch_anchor(rpc).map_err(|e| format!("getEpochAnchor: {e}"))?;
-    let out_slot = slot
-        .slot_index
-        .checked_add(1)
-        .ok_or_else(|| "slot_index overflow".to_string())?;
 
     let (wf, pass) = owner_wallet.ok_or_else(|| "owner wallet & passphrase required".to_string())?;
     let wkey = wf.unlock(pass)?;
     if wkey.address().to_bech32() != st.owner_address {
         return Err("unlocked wallet does not match bunker owner_address".to_string());
     }
-    let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
 
-    let proven = prove_bunker_unlock(
-        &opening,
-        TxInput {
-            slot_index: slot.slot_index,
-            creation_id: slot.creation_id,
-            amount: slot.amount,
-        },
-        out_slot,
-        est_fee,
-        anchor,
-        call_height,
-        &mut *secret,
-    )?;
+    // C-3: Non-adjacent empty output slot allocation with automatic retry on slot conflict.
+    let mut exclude_slots: Vec<u32> = Vec::new();
+    for attempt in 0..MAX_SLOT_CONFLICT_RETRIES {
+        let picked = pick_output_slots(rpc, 1, slot.slot_index, &exclude_slots, attempt)?;
+        let out_slot = picked[0];
 
-    let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
-    let intent_hex = hex::encode(&intent_bytes);
+        let mut secret: Zeroizing<[u8; 32]> = wkey.spend_secret();
+        let proven = prove_bunker_unlock(
+            &opening,
+            TxInput {
+                slot_index: slot.slot_index,
+                creation_id: slot.creation_id,
+                amount: slot.amount,
+            },
+            out_slot,
+            est_fee,
+            anchor,
+            call_height,
+            &mut *secret,
+        )?;
 
-    st.last_noid_tip = tip;
-    st.pending_unlock = Some(PendingBunkerUnlock {
-        txid: local_txid.clone(),
-        intent_hex: intent_hex.clone(),
-        amount_micronoid: proven.swept_amount,
-        fee_micronoid: est_fee,
-        created_height: call_height,
-        created_at_unix: system_now_unix(),
-    });
-    st.save(bunker_path, false)?;
+        let (intent_bytes, local_txid) = encode_vault_intent(&opening, &proven.page, &proven.bundle)?;
+        let intent_hex = hex::encode(&intent_bytes);
 
-    match rpc_submit_tx_intent(rpc, &intent_hex) {
-        Ok(node_txid) => {
-            if node_txid != local_txid {
-                return Err("RPC returned mismatched bunker unlock txid".to_string());
+        st.last_noid_tip = tip;
+        st.pending_unlock = Some(PendingBunkerUnlock {
+            txid: local_txid.clone(),
+            intent_hex: intent_hex.clone(),
+            amount_micronoid: proven.swept_amount,
+            fee_micronoid: est_fee,
+            created_height: call_height,
+            inclusion_height: None,
+            created_at_unix: system_now_unix(),
+        });
+        st.save(bunker_path, false)?;
+
+        match rpc_submit_tx_intent(rpc, &intent_hex) {
+            Ok(node_txid) => {
+                if node_txid != local_txid {
+                    return Err("RPC returned mismatched bunker unlock txid".to_string());
+                }
+                return Ok(BunkerUnlockReport {
+                    ok: true,
+                    dry_run: false,
+                    status: "submitted".to_string(),
+                    txid: Some(local_txid),
+                    owner_address: st.owner_address,
+                    current_tip: tip,
+                    unlock_height: st.unlock_height,
+                    blocks_remaining: 0,
+                    balance_micronoid: slot.amount,
+                    fee_micronoid: est_fee,
+                    sweep_payout_micronoid: proven.swept_amount,
+                    message: "Paranoid Bunker unlock submitted; awaiting 18-block finality"
+                        .to_string(),
+                });
             }
-            Ok(BunkerUnlockReport {
-                ok: true,
-                dry_run: false,
-                status: "submitted".to_string(),
-                txid: Some(local_txid),
-                owner_address: st.owner_address,
-                current_tip: tip,
-                unlock_height: st.unlock_height,
-                blocks_remaining: 0,
-                balance_micronoid: slot.amount,
-                fee_micronoid: est_fee,
-                sweep_payout_micronoid: proven.swept_amount,
-                message: "Paranoid Bunker unlock submitted; awaiting 18-block finality".to_string(),
-            })
+            Err(RpcError::NotSent(e)) => {
+                st.pending_unlock = None;
+                let _ = st.save(bunker_path, false);
+                return Err(format!("bunker unlock was NOT sent: {e}"));
+            }
+            Err(RpcError::Remote { code, message }) => {
+                let uncertain = is_uncertain_remote_error(code, &message);
+                let in_mempool = match rpc_tx_in_mempool(rpc, &local_txid) {
+                    Ok(Some(true)) => true,
+                    Ok(Some(false)) | Ok(None) => false,
+                    Err(_) => true,
+                };
+                if uncertain || in_mempool {
+                    return Err(format!(
+                        "bunker unlock broadcast uncertain (pending_unlock preserved): rpc {code}: {message}"
+                    ));
+                }
+                let not_in_chain = matches!(rpc_get_tx(rpc, &local_txid), Ok(None));
+                let still_unspent = rpc_object_instances(rpc, &st.opening_hex)
+                    .map(|v| v.iter().any(|s| s.slot_index == slot.slot_index && s.creation_id == slot.creation_id))
+                    .unwrap_or(false);
+                if not_in_chain && still_unspent {
+                    st.pending_unlock = None;
+                    let _ = st.save(bunker_path, false);
+                    if is_slot_conflict_error(&message) && attempt + 1 < MAX_SLOT_CONFLICT_RETRIES {
+                        exclude_slots.push(out_slot);
+                        continue;
+                    }
+                    return Err(format!(
+                        "node rejected bunker unlock (rpc {code}: {message}); pending_unlock cleared safely"
+                    ));
+                }
+                return Err(format!(
+                    "node returned rpc error ({code}: {message}); pending_unlock preserved"
+                ));
+            }
+            Err(e) => return Err(format!("bunker unlock broadcast uncertain: {e}")),
         }
-        Err(crate::rpc::RpcError::NotSent(e)) => {
-            st.pending_unlock = None;
-            let _ = st.save(bunker_path, false);
-            Err(format!("bunker unlock was NOT sent: {e}"))
-        }
-        Err(e) => Err(format!("bunker unlock broadcast uncertain: {e}")),
     }
+    Err("bunker unlock failed after exhausting output slot retries".to_string())
 }

@@ -25,6 +25,83 @@ const TELEGRAM_HOST = "api.telegram.org";
 const REQUEST_TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const MAX_TELEGRAM_AGE_SEC = 120;
+const POLLER_HEARTBEAT_MAX_AGE_MS = 90_000;
+const HEADLESS_BUTTONS_NOTE =
+  "\n\n(Headless mode: interactive buttons disabled — open the Desktop app to enable Telegram /freeze and button controls.)";
+
+function pollerHeartbeatPath(alertsConfigPath) {
+  if (!alertsConfigPath) return null;
+  return `${alertsConfigPath}.poller-heartbeat`;
+}
+
+function touchTelegramPollerHeartbeat(alertsConfigPath) {
+  const hp = pollerHeartbeatPath(alertsConfigPath);
+  if (!hp) return null;
+  const dir = path.dirname(hp);
+  if (process.platform === "win32") {
+    winacl.makeOwnerOnlyDir(dir);
+  } else {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dst = fs.lstatSync(dir);
+    if (dst.isSymbolicLink() || !dst.isDirectory()) {
+      throw new Error("poller heartbeat parent must be a real directory");
+    }
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // ignore if inherited
+    }
+  }
+  const tmp = `${hp}.tmp-${crypto.randomBytes(8).toString("hex")}`;
+  const data = Buffer.from(JSON.stringify({ updatedAt: Date.now() }), "utf8");
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(tmp, flags, 0o600);
+  try {
+    fs.writeSync(fd, data, 0, data.length);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, hp);
+  return hp;
+}
+
+function isTelegramPollerActive(alertsConfigPath, maxAgeMs = POLLER_HEARTBEAT_MAX_AGE_MS) {
+  const hp = pollerHeartbeatPath(alertsConfigPath);
+  if (!hp || !fs.existsSync(hp)) return false;
+  try {
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+    const fd = fs.openSync(hp, flags);
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.size > 4096) return false;
+      if (process.platform !== "win32") {
+        if (st.nlink > 1 || (st.mode & 0o077) !== 0) return false;
+        if (typeof process.getuid === "function" && st.uid !== process.getuid()) return false;
+      }
+      const buf = Buffer.alloc(st.size);
+      let off = 0;
+      while (off < st.size) {
+        const n = fs.readSync(fd, buf, off, st.size - off, off);
+        if (n <= 0) break;
+        off += n;
+      }
+      const parsed = JSON.parse(buf.slice(0, off).toString("utf8"));
+      const updatedAt = Number(parsed && parsed.updatedAt);
+      if (!Number.isFinite(updatedAt)) return false;
+      const ageMs = Date.now() - updatedAt;
+      return ageMs >= 0 && ageMs < maxAgeMs;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
 
 function isPrivateOrBlockedIp(ip) {
   const s = String(ip || "").trim().toLowerCase();
@@ -308,7 +385,8 @@ function redactAlertsConfig(cfg) {
   };
 }
 
-function formatAlertText(event) {
+function formatAlertText(event, options = {}) {
+  const includeButtons = options.includeButtons !== false;
   const v = event.vault_id || "agent-vault";
   switch (event.type) {
     case "spend_submitted":
@@ -319,7 +397,10 @@ function formatAlertText(event) {
       const cLine = event.contract_type
         ? `\nContract: ${event.contract_type} (counterparty: ${event.counterparty || event.to}${event.lock_blocks ? `, lock: ${event.lock_blocks} blocks` : ""})`
         : "";
-      return `APPROVAL NEEDED [${v}]\nAgent requests ${event.amount_noid} NOID -> ${event.counterparty || event.to}${cLine}${event.memo ? `\nMemo: ${event.memo}` : ""}\nReply /approve ${String(event.ticket_id || "").slice(0, 12)} or /reject ${String(event.ticket_id || "").slice(0, 12)}`;
+      const actionLine = includeButtons
+        ? `\nReply /approve ${String(event.ticket_id || "").slice(0, 12)} or /reject ${String(event.ticket_id || "").slice(0, 12)}`
+        : "\nOpen the local Desktop app to approve or reject this request.";
+      return `APPROVAL NEEDED [${v}]\nAgent requests ${event.amount_noid} NOID -> ${event.counterparty || event.to}${cLine}${event.memo ? `\nMemo: ${event.memo}` : ""}${actionLine}`;
     }
     case "escrow_created":
       return `NOID AI Wallet [${v}]\nEscrow funded: ${event.amount_noid} NOID -> ${event.to} (ID: ${event.contract_id}, refund custody: cold recovery key)`;
@@ -331,8 +412,16 @@ function formatAlertText(event) {
       return `NOID AI Wallet [${v}]\nSubscription ${event.contract_id} matured and is ready for cold-key cancel sweep -> ${event.recovery_recipient}`;
     case "earnings_ready":
       return `NOID AI Wallet [${v}]\nA2A earnings ready for cold-key claim (${event.contract_type} ${event.contract_id}: ${event.amount_noid || "?"} NOID -> ${event.recovery_recipient})`;
-    case "master_panic":
-      return `MASTER PANIC TRIGGERED\nFroze ${event.count || 0} vault(s) and wiped active hot signing sessions.`;
+    case "master_panic": {
+      const frozen = event.totalCount != null
+        ? `${event.frozenCount != null ? event.frozenCount : event.count || 0}/${event.totalCount}`
+        : String(event.count || 0);
+      const wiped = event.wipedHotSessions != null ? event.wipedHotSessions : null;
+      const errCount = Array.isArray(event.errors) ? event.errors.length : 0;
+      const wipedText = wiped !== null ? ` and wiped ${wiped} hot session(s)` : "";
+      const errText = errCount > 0 ? `\nWARNING: ${errCount} vault freeze call(s) failed — check the local Desktop UI immediately.` : "";
+      return `MASTER PANIC TRIGGERED\nFroze ${frozen} vault(s)${wipedText}.${errText}`;
+    }
     default:
       return `NOID AI Wallet [${v}]\n${event.detail || event.type}`;
   }
@@ -360,7 +449,7 @@ function buildTelegramKeyboard(event) {
 function createAlertClient(configPath, deps = {}) {
   const httpsPost = deps.httpsPost || defaultHttpsPost;
 
-  async function sendAlert(event) {
+  async function sendAlert(event, options = {}) {
     let cfg;
     try {
       cfg = readAlertsConfig(configPath);
@@ -372,16 +461,25 @@ function createAlertClient(configPath, deps = {}) {
     if (event.type === "blocked_attack" && !cfg.notifyOnBlocked) return { sent: false, reason: "filtered" };
     if (event.type === "approval_required" && !cfg.notifyOnApproval) return { sent: false, reason: "filtered" };
 
-    const text = formatAlertText(event);
+    const includeButtons =
+      options.interactiveButtons === true ||
+      (options.interactiveButtons !== false && Boolean(configPath && isTelegramPollerActive(configPath)));
+    const text = formatAlertText(event, { includeButtons });
     const results = { telegram: false, webhook: false };
 
     if (cfg.telegramBotToken && cfg.telegramChatId) {
       try {
-        await httpsPost(`https://${TELEGRAM_HOST}/bot${cfg.telegramBotToken}/sendMessage`, {
-          chat_id: cfg.telegramChatId,
-          text,
-          reply_markup: buildTelegramKeyboard(event),
-        });
+        const payload = includeButtons
+          ? {
+              chat_id: cfg.telegramChatId,
+              text,
+              reply_markup: buildTelegramKeyboard(event),
+            }
+          : {
+              chat_id: cfg.telegramChatId,
+              text: `${text}${HEADLESS_BUTTONS_NOTE}`,
+            };
+        await httpsPost(`https://${TELEGRAM_HOST}/bot${cfg.telegramBotToken}/sendMessage`, payload);
         results.telegram = true;
       } catch {
         // non-fatal alert failure must never block L1 safety
@@ -475,11 +573,16 @@ function createAlertClient(configPath, deps = {}) {
       }
 
       // STRICT PRIVATE-CHAT AUTH: chat.id AND sender from.id must both equal configured owner ID
-      // and sender must not be a bot. For text messages, enforce <= 120s freshness against
-      // first-poll backlog replay. For inline button taps (callback_query), Telegram's message.date
-      // is when the bot originally sent the alert (not when the owner tapped Freeze/Approve), so
-      // replay protection relies on lastUpdateId and approval tickets enforce their own expiry.
-      const staleTextMessage = !isCallback && Math.abs(nowSec - msgDate) > MAX_TELEGRAM_AGE_SEC;
+      // and sender must not be a bot. Keep the 120s staleness guard for /approve, /reject, and
+      // other non-safety commands; ALWAYS honour late /freeze and /panic commands (safe to apply late).
+      const isSafetyCommand =
+        rawCmd === "/freeze" ||
+        rawCmd === "freeze" ||
+        /^freeze:[A-Za-z0-9._-]{1,48}$/.test(rawCmd) ||
+        rawCmd === "/panic" ||
+        rawCmd === "panic";
+      const staleTextMessage =
+        !isCallback && !isSafetyCommand && Math.abs(nowSec - msgDate) > MAX_TELEGRAM_AGE_SEC;
       if (
         chatId !== cfg.telegramChatId ||
         fromId !== cfg.telegramChatId ||
@@ -490,28 +593,101 @@ function createAlertClient(configPath, deps = {}) {
         continue;
       }
 
+      const formatErrList = (errs) =>
+        Array.isArray(errs) && errs.length > 0
+          ? errs
+              .slice(0, 5)
+              .map((e) => (e && typeof e === "object" ? `${e.vaultId || "vault"}: ${String(e.error || "failed").slice(0, 80)}` : String(e).slice(0, 80)))
+              .join("; ")
+          : "";
+
       let reply = null;
-      if (rawCmd === "/freeze" || rawCmd === "freeze" || /^freeze:[A-Za-z0-9._-]{1,48}$/.test(rawCmd)) {
-        const targetVault = rawCmd.startsWith("freeze:") ? rawCmd.slice(7) : null;
-        await handlers.onFreeze(targetVault);
-        reply = targetVault
-          ? `Vault '${targetVault}' FROZEN immediately. Unfreezing requires the local Desktop UI.`
-          : "All agent vaults FROZEN immediately. Unfreezing requires the local Desktop UI.";
-        handled++;
-      } else if (rawCmd === "/panic" || rawCmd === "panic") {
-        await handlers.onPanic();
-        reply = "MASTER PANIC executed: all agent shards frozen & hot signing sessions wiped.";
-        handled++;
-      } else if (rawCmd === "/status") {
-        reply = await handlers.onStatus();
-        handled++;
-      } else if (/^(?:\/approve\s+|approve:)([a-f0-9]{6,32})$/i.test(rawCmd)) {
-        const prefix = rawCmd.match(/([a-f0-9]{6,32})$/i)[1].toLowerCase();
-        reply = await handlers.onApprove(prefix, true);
-        handled++;
-      } else if (/^(?:\/reject\s+|reject:)([a-f0-9]{6,32})$/i.test(rawCmd)) {
-        const prefix = rawCmd.match(/([a-f0-9]{6,32})$/i)[1].toLowerCase();
-        reply = await handlers.onApprove(prefix, false);
+      try {
+        if (rawCmd === "/freeze" || rawCmd === "freeze" || /^freeze:[A-Za-z0-9._-]{1,48}$/.test(rawCmd)) {
+          const targetVault = rawCmd.startsWith("freeze:") ? rawCmd.slice(7) : null;
+          let res;
+          try {
+            res = await handlers.onFreeze(targetVault);
+          } catch (err) {
+            const msg = String((err && err.message) || err || "error").slice(0, 140);
+            reply = targetVault
+              ? `FREEZE FAILED for '${targetVault}': ${msg}. Open the local Desktop UI immediately.`
+              : `FREEZE FAILED: ${msg}. Open the local Desktop UI immediately.`;
+            handled++;
+            res = null;
+          }
+          if (reply === null) {
+            if (res && typeof res === "object" && (Array.isArray(res.frozenVaults) || Array.isArray(res.failedVaults) || Array.isArray(res.errors))) {
+              const frozen = Array.isArray(res.frozenVaults) ? res.frozenVaults : [];
+              const errs = Array.isArray(res.errors) ? res.errors : [];
+              const failed = Array.isArray(res.failedVaults)
+                ? res.failedVaults
+                : errs.map((e) => (e && e.vaultId) || "unknown");
+              const total = Number.isInteger(res.totalCount) ? res.totalCount : frozen.length + failed.length;
+              const errDetail = formatErrList(errs);
+              if (failed.length > 0 && frozen.length === 0) {
+                reply = `FREEZE FAILED (0/${total}): ${failed.join(", ")}${errDetail ? ` (${errDetail})` : ""}. Open the local Desktop UI immediately.`;
+              } else if (failed.length > 0) {
+                reply = `PARTIAL FREEZE (${frozen.length}/${total}). Frozen: ${frozen.join(", ")}. FAILED: ${failed.join(", ")}${errDetail ? ` (${errDetail})` : ""}. Open the local Desktop UI to finish freezing.`;
+              } else {
+                reply = targetVault
+                  ? `Frozen vault '${targetVault}' (${frozen.length}/${total}). New spends blocked; any tx already broadcast cannot be recalled. Unfreezing requires the local Desktop UI.`
+                  : `Frozen ${frozen.length}/${total} vault(s). New spends blocked; any tx already broadcast cannot be recalled. Unfreezing requires the local Desktop UI.`;
+              }
+            } else {
+              reply = targetVault
+                ? `Freeze requested for '${targetVault}'. New spends blocked; any tx already broadcast cannot be recalled. Unfreezing requires the local Desktop UI.`
+                : "Freeze requested for all agent vaults. New spends blocked; any tx already broadcast cannot be recalled. Unfreezing requires the local Desktop UI.";
+            }
+            handled++;
+          }
+        } else if (rawCmd === "/panic" || rawCmd === "panic") {
+          let res;
+          try {
+            res = await handlers.onPanic();
+          } catch (err) {
+            const msg = String((err && err.message) || err || "error").slice(0, 140);
+            reply = `MASTER PANIC FAILED: ${msg}. Open the local Desktop UI immediately.`;
+            handled++;
+            res = null;
+          }
+          if (reply === null) {
+            if (res && typeof res === "object" && (Array.isArray(res.frozenVaults) || Array.isArray(res.failedVaults) || Array.isArray(res.errors) || res.wipedHotSessions !== undefined)) {
+              const frozen = Array.isArray(res.frozenVaults) ? res.frozenVaults : [];
+              const errs = Array.isArray(res.errors) ? res.errors : [];
+              const failed = Array.isArray(res.failedVaults)
+                ? res.failedVaults
+                : errs.map((e) => (e && e.vaultId) || "unknown");
+              const total = Number.isInteger(res.totalCount) ? res.totalCount : frozen.length + failed.length;
+              const wiped = Number.isInteger(res.wipedHotSessions) ? res.wipedHotSessions : 0;
+              const errDetail = formatErrList(errs);
+              if (failed.length > 0 && frozen.length === 0) {
+                reply = `MASTER PANIC: FREEZE FAILED (0/${total}). Wiped ${wiped} hot session(s). Failed: ${failed.join(", ")}${errDetail ? ` (${errDetail})` : ""}. Open the local Desktop UI immediately.`;
+              } else if (failed.length > 0) {
+                reply = `MASTER PANIC: PARTIAL FREEZE (${frozen.length}/${total}). Wiped ${wiped} hot session(s). Failed: ${failed.join(", ")}${errDetail ? ` (${errDetail})` : ""}. Open the local Desktop UI.`;
+              } else {
+                reply = `MASTER PANIC complete: froze ${frozen.length}/${total} vault(s), wiped ${wiped} hot session(s). New spends blocked; any tx already broadcast cannot be recalled.`;
+              }
+            } else {
+              reply = "MASTER PANIC requested. Open the local Desktop UI to confirm vault freeze and hot-session wipe status.";
+            }
+            handled++;
+          }
+        } else if (rawCmd === "/status") {
+          reply = await handlers.onStatus();
+          handled++;
+        } else if (/^(?:\/approve\s+|approve:)([a-f0-9]{6,32})$/i.test(rawCmd)) {
+          const prefix = rawCmd.match(/([a-f0-9]{6,32})$/i)[1].toLowerCase();
+          reply = await handlers.onApprove(prefix, true);
+          handled++;
+        } else if (/^(?:\/reject\s+|reject:)([a-f0-9]{6,32})$/i.test(rawCmd)) {
+          const prefix = rawCmd.match(/([a-f0-9]{6,32})$/i)[1].toLowerCase();
+          reply = await handlers.onApprove(prefix, false);
+          handled++;
+        }
+      } catch (err) {
+        // Isolate per-command failures so remaining commands in the batch (e.g. /panic) still execute.
+        reply = `Command failed: ${String((err && err.message) || err || "error").slice(0, 140)}`;
         handled++;
       }
 
@@ -544,6 +720,11 @@ function createAlertClient(configPath, deps = {}) {
 }
 
 module.exports = {
+  POLLER_HEARTBEAT_MAX_AGE_MS,
+  HEADLESS_BUTTONS_NOTE,
+  pollerHeartbeatPath,
+  touchTelegramPollerHeartbeat,
+  isTelegramPollerActive,
   isPrivateOrBlockedIp,
   validateTelegramToken,
   validateTelegramChatId,
