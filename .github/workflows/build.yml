@@ -22,9 +22,9 @@ jobs:
             rust_target: x86_64-unknown-linux-gnu
             bin_name: noid-vault-cli
             bin_path: target/release/noid-vault-cli
-          - pkg_target: darwin-arm64
-            os: macos-latest
-            rust_target: aarch64-apple-darwin
+          - pkg_target: darwin-x64
+            os: macos-15-intel
+            rust_target: x86_64-apple-darwin
             bin_name: noid-vault-cli
             bin_path: target/release/noid-vault-cli
           - pkg_target: win32-x64
@@ -74,25 +74,25 @@ jobs:
             ${{ matrix.bin_path }}
             dist-npm/00para-noid-vault-cli-${{ matrix.pkg_target }}-*.tgz
 
-      - name: Cross-compile, verify, and pack darwin-x64 on the same macOS runner
-        if: matrix.pkg_target == 'darwin-arm64'
+      - name: Cross-compile, verify, and pack darwin-arm64 on the same macOS runner
+        if: matrix.pkg_target == 'darwin-x64'
         shell: bash
         run: |
           set -euo pipefail
-          rustup target add x86_64-apple-darwin
-          node scripts/build-cli.js --locked --target x86_64-apple-darwin
-          file target/x86_64-apple-darwin/release/noid-vault-cli
-          file target/x86_64-apple-darwin/release/noid-vault-cli | grep -q "x86_64"
-          node scripts/pack-cli-pkg.js --target darwin-x64 --binary target/x86_64-apple-darwin/release/noid-vault-cli --out-dir dist-npm --pack
+          rustup target add aarch64-apple-darwin
+          node scripts/build-cli.js --locked --target aarch64-apple-darwin
+          file target/aarch64-apple-darwin/release/noid-vault-cli
+          file target/aarch64-apple-darwin/release/noid-vault-cli | grep -q "arm64"
+          node scripts/pack-cli-pkg.js --target darwin-arm64 --binary target/aarch64-apple-darwin/release/noid-vault-cli --out-dir dist-npm --pack
 
-      - name: Upload darwin-x64 binary & npm tarball artifact
-        if: matrix.pkg_target == 'darwin-arm64'
+      - name: Upload darwin-arm64 binary & npm tarball artifact
+        if: matrix.pkg_target == 'darwin-x64'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: noid-vault-cli-darwin-x64
+          name: noid-vault-cli-darwin-arm64
           path: |
-            target/x86_64-apple-darwin/release/noid-vault-cli
-            dist-npm/00para-noid-vault-cli-darwin-x64-*.tgz
+            target/aarch64-apple-darwin/release/noid-vault-cli
+            dist-npm/00para-noid-vault-cli-darwin-arm64-*.tgz
 
   build-desktop-win:
     name: Build Windows Desktop Installer (NSIS x64)
